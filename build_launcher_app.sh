@@ -1,0 +1,73 @@
+#!/bin/zsh
+set -euo pipefail
+
+# 构建 GProxyLauncher.app。
+#   ./build_launcher_app.sh                 只构建到 ./GProxyLauncher.app
+#   ./build_launcher_app.sh --install       构建并安装到桌面
+#   ./build_launcher_app.sh --install DIR   构建并安装到指定 .app 路径
+#
+# 构建产物自带完整脚本（Contents/Resources/scripts），可单独拷给他人使用，
+# 不再依赖源码目录的绝对路径。
+
+BASE="${0:A:h}"
+APP="$BASE/GProxyLauncher.app"
+SCRIPTS_DIR="$APP/Contents/Resources/scripts"
+
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$SCRIPTS_DIR"
+
+# 1. 启动器可执行文件
+cp "$BASE/gproxy_launcher.sh" "$APP/Contents/MacOS/gproxy-launcher"
+chmod +x "$APP/Contents/MacOS/gproxy-launcher"
+
+# 2. 内嵌运行脚本（自包含分发：拷走 .app 即可用）
+for f in antigravity_proxy_launch.sh antigravity_proxy_on.sh antigravity_proxy_off.sh; do
+  cp "$BASE/$f" "$SCRIPTS_DIR/$f"
+  chmod +x "$SCRIPTS_DIR/$f"
+done
+
+# 3. 监控 App 一并内嵌，使启动器在任意位置都能找到它
+if [[ -d "$BASE/GProxyMonitor.app" ]]; then
+  rm -rf "$APP/Contents/Resources/GProxyMonitor.app"
+  ditto "$BASE/GProxyMonitor.app" "$APP/Contents/Resources/GProxyMonitor.app"
+fi
+
+# 4. 图标与 Info.plist
+cp "$BASE/GProxyLauncher-Info.plist" "$APP/Contents/Info.plist"
+cp "$BASE/AntigravityProxy.icns" "$APP/Contents/Resources/GProxy.icns"
+
+codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || codesign --force --sign - "$APP"
+print -r -- "G Proxy launcher built: $APP"
+
+if [[ "${1:-}" == "--install" ]]; then
+  # DEST 默认桌面；可用第二参数指定其他 .app 路径
+  DEST="${2:-$HOME/Desktop/Antigravity 代理启动.app}"
+  BACKUP_DIR="$BASE/backups"
+  mkdir -p "$BACKUP_DIR"
+  BACKUP=""
+  if [[ -d "$DEST" ]]; then
+    BACKUP="$BACKUP_DIR/$(basename "$DEST").$(date +%Y%m%d-%H%M%S)"
+    mv "$DEST" "$BACKUP"
+  fi
+  if ! ditto "$APP" "$DEST"; then
+    [[ -n "$BACKUP" ]] && mv "$BACKUP" "$DEST"
+    print -u2 "安装失败，已恢复原 App。"
+    exit 1
+  fi
+  # 可选：把本机源码目录钉进「已安装副本」，让开发期改脚本立即生效。
+  # 只影响这台机器上的 .app，不影响仓库里的可移植产物。
+  if [[ -n "${GPROXY_INSTALL_HOME:-}" ]]; then
+    LAUNCHER="$DEST/Contents/MacOS/gproxy-launcher"
+    # shebang 必须留在第一行，因此在第 2 行插入 export
+    { sed -n '1p' "$LAUNCHER"; print -r -- "export GPROXY_HOME=\"$GPROXY_INSTALL_HOME\""; sed '1d' "$LAUNCHER"; } > "$LAUNCHER.new"
+    mv "$LAUNCHER.new" "$LAUNCHER"
+    chmod +x "$LAUNCHER"
+  fi
+  codesign --force --deep --sign - "$DEST" >/dev/null 2>&1 || codesign --force --sign - "$DEST"
+  touch "$DEST"
+  print -r -- "已安装：$DEST"
+  if [[ -n "$BACKUP" ]]; then
+    print -r -- "旧 App 备份：$BACKUP"
+  fi
+fi
+
+exit 0

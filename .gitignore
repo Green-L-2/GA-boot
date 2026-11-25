@@ -1,0 +1,19 @@
+# macOS
+.DS_Store
+
+# 构建产物（用 build_*.sh 重新生成，不入库）
+*.app/
+
+# 备份
+backups/
+*.bak_*
+
+# Python
+__pycache__/
+*.pyc
+
+# 日志
+*.log
+
+# 本机历史脚本（含区域审核绕过脚本与旧绝对路径，不对外发布）
+legacy/
