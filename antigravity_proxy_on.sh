@@ -17,6 +17,9 @@
 
 set -u
 
+MAIN_PATTERN='Antigravity.app/Contents/MacOS/Antigravity'
+LS_PATTERN='Antigravity.app/Contents/Resources/bin/language_server'
+
 PORT=""
 RESTART=0
 for arg in "$@"; do
@@ -66,19 +69,23 @@ fi
 echo "端口验证：可用 (HTTP $code)"
 
 # 4. 已在运行的处理：open 对已运行实例只激活、不注入变量
-if pgrep -f 'Antigravity.app/Contents/MacOS/Antigravity' >/dev/null 2>&1; then
+if pgrep -f "$MAIN_PATTERN" >/dev/null 2>&1; then
   if [ "$RESTART" = "1" ]; then
     echo "Antigravity 正在运行，先退出..."
     osascript -e 'tell application "Antigravity" to quit' 2>/dev/null
     sleep 3
-    pkill -9 -f 'Antigravity.app/Contents/MacOS/Antigravity' 2>/dev/null
-    pkill -9 -f 'language_server --standalone' 2>/dev/null
+    pkill -9 -f "$MAIN_PATTERN" 2>/dev/null
+    pkill -9 -f "$LS_PATTERN" 2>/dev/null
     sleep 2
   else
     echo "错误：Antigravity 已在运行（当前实例没有代理变量）。"
     echo "  带代理重启：zsh $0 $PORT --restart"
     exit 1
   fi
+elif pgrep -f "$LS_PATTERN" >/dev/null 2>&1; then
+  echo "发现残留 language_server，正在清理旧进程..."
+  pkill -9 -f "$LS_PATTERN" 2>/dev/null
+  sleep 1
 fi
 
 # 5. open --env 启动：变量只进入 Antigravity 进程树，不碰全局
@@ -98,7 +105,7 @@ echo "已启动 Antigravity（代理 $proxy，仅本应用生效）"
 # 6. 自检：language_server 应连代理端口，且无外部直连
 echo "等待约 10 秒后自检..."
 sleep 10
-ls_pid=$(pgrep -f 'language_server --standalone' | head -1)
+ls_pid=$(pgrep -f "$LS_PATTERN --standalone" | head -1)
 if [ -n "$ls_pid" ]; then
   via_proxy=$(lsof -nP -a -p "$ls_pid" -iTCP:$PORT 2>/dev/null | grep -c ESTABLISHED)
   direct=$(lsof -nP -a -p "$ls_pid" -iTCP 2>/dev/null | grep -v 127.0.0.1 | grep -c ESTABLISHED)

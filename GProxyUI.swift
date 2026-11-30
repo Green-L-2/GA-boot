@@ -60,15 +60,18 @@ private final class TrafficModel: ObservableObject {
     private var loopTask: Task<Void, Never>?
     private var lastTrafficSample = Date.distantPast
 
-    var downloadText: String { isRunning || downloadBytes > 0 ? formatBytes(downloadBytes) : "—" }
-    var uploadText: String { isRunning || uploadBytes > 0 ? formatBytes(uploadBytes) : "—" }
+    var totalBytes: UInt64 { downloadBytes + uploadBytes }
+    var hasTraffic: Bool { totalBytes > 0 }
+    var totalText: String { isRunning || hasTraffic ? formatBytes(totalBytes) : "—" }
+    var downloadText: String { isRunning || hasTraffic ? formatBytes(downloadBytes) : "—" }
+    var uploadText: String { isRunning || hasTraffic ? formatBytes(uploadBytes) : "—" }
     var downloadRateText: String {
         if isRunning { return formatRate(downloadRate) }
-        return downloadBytes > 0 ? "已停止" : "等待 Antigravity"
+        return hasTraffic ? "已停止" : "等待 Antigravity"
     }
     var uploadRateText: String {
         if isRunning { return formatRate(uploadRate) }
-        return uploadBytes > 0 ? "已停止" : "等待 Antigravity"
+        return hasTraffic ? "已停止" : "等待 Antigravity"
     }
 
     func start() {
@@ -542,6 +545,15 @@ private struct MonitorView: View {
                     .foregroundStyle(.white.opacity(0.5))
             }
             Spacer()
+            Button(action: { NSApp.keyWindow?.miniaturize(nil) }) {
+                Image(systemName: "minus")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .frame(width: 26, height: 26)
+                    .background(.white.opacity(0.07), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("最小化")
             Button(action: { NSApp.terminate(nil) }) {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
@@ -589,15 +601,36 @@ private struct MonitorView: View {
                     Circle()
                         .fill(traffic.isRunning ? brandGreen : .white.opacity(0.22))
                         .frame(width: 6, height: 6)
-                    Text(traffic.isRunning ? "监控中" : "等待启动")
+                    Text(traffic.isRunning ? "监控中" : (traffic.hasTraffic ? "已停止" : "等待启动"))
                         .font(.system(size: 9))
                         .foregroundStyle(traffic.isRunning ? brandMint : .white.opacity(0.32))
                 }
             }
-            HStack(spacing: 14) {
-                trafficColumn(title: "下载", icon: "arrow.down", value: traffic.downloadText, rate: traffic.downloadRateText, color: brandMint)
-                Divider().frame(height: 34).overlay(.white.opacity(0.08))
-                trafficColumn(title: "上传", icon: "arrow.up", value: traffic.uploadText, rate: traffic.uploadRateText, color: .cyan)
+            HStack(alignment: .top, spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("实时速率")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.4))
+                    rateRow(title: "下载", icon: "arrow.down", value: traffic.downloadRateText, color: brandMint)
+                    rateRow(title: "上传", icon: "arrow.up", value: traffic.uploadRateText, color: .cyan)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Divider()
+                    .frame(height: 50)
+                    .overlay(.white.opacity(0.08))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("累计消耗")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.4))
+                    Text(traffic.totalText)
+                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                    Text("↓ \(traffic.downloadText)  ·  ↑ \(traffic.uploadText)")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.34))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             Text("本次监控累计 · TCP/UDP")
                 .font(.system(size: 9))
@@ -607,23 +640,20 @@ private struct MonitorView: View {
         .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func trafficColumn(title: String, icon: String, value: String, rate: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 10))
-            }
-            .foregroundStyle(color.opacity(0.85))
+    private func rateRow(title: String, icon: String, value: String, color: Color) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(color.opacity(0.85))
+            Text(title)
+                .font(.system(size: 10))
+                .foregroundStyle(.white.opacity(0.45))
+            Spacer()
             Text(value)
-                .font(.system(size: 20, weight: .bold, design: .rounded))
-                .monospacedDigit()
-            Text(rate)
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.34))
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(color.opacity(0.9))
+                .lineLimit(1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func metricCard(title: String, value: String, detail: String, icon: String) -> some View {
@@ -883,6 +913,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let model: MonitorModel
     private let traffic: TrafficModel
     private weak var monitorWindow: NSWindow?
+    private var statusItem: NSStatusItem?
     private var eventMonitor: Any?
     private var dragMouseStart: NSPoint?
     private var dragWindowOrigin: NSPoint?
@@ -896,7 +927,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.setActivationPolicy(.accessory)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 736),
-            styleMask: [.titled, .fullSizeContentView],
+            styleMask: [.titled, .fullSizeContentView, .miniaturizable],
             backing: .buffered,
             defer: false
         )
@@ -911,7 +942,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.standardWindowButton(.closeButton)?.isHidden = true
         window.standardWindowButton(.miniaturizeButton)?.isHidden = true
         window.standardWindowButton(.zoomButton)?.isHidden = true
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.level = .normal
         window.appearance = NSAppearance(named: .darkAqua)
         let rootView = MonitorView()
             .environmentObject(model)
@@ -933,7 +964,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let headerRect = NSRect(
             x: window.frame.minX,
             y: window.frame.maxY - 54,
-            width: window.frame.width - 56,
+            width: window.frame.width - 96,
             height: 54
         )
         if !restoredPosition || !visibleFrame.contains(headerRect) {
@@ -942,6 +973,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         monitorWindow = window
+        setupStatusItem()
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
             self?.handleWindowEvent(event)
         }
@@ -949,11 +981,43 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         traffic.start()
     }
 
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            button.title = "G"
+            button.font = NSFont.systemFont(ofSize: 13, weight: .bold)
+            button.toolTip = "G Proxy"
+        }
+        let menu = NSMenu()
+        let showItem = NSMenuItem(title: "显示 G Proxy", action: #selector(showMonitor), keyEquivalent: "")
+        showItem.target = self
+        menu.addItem(showItem)
+        menu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "退出 G Proxy", action: #selector(quitMonitor), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+        item.menu = menu
+        statusItem = item
+    }
+
+    @objc private func showMonitor() {
+        guard let window = monitorWindow else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func quitMonitor() {
+        NSApp.terminate(nil)
+    }
+
     private func handleWindowEvent(_ event: NSEvent) -> NSEvent? {
         guard let window = monitorWindow, event.window === window else { return event }
         let location = event.locationInWindow
         let contentSize = window.contentView?.bounds.size ?? .zero
-        let inHeader = location.y >= contentSize.height - 54 && location.x < contentSize.width - 56
+        let inHeader = location.y >= contentSize.height - 54 && location.x < contentSize.width - 96
 
         if event.type == .leftMouseDown {
             guard inHeader else { return event }
@@ -989,6 +1053,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let statusItem {
+            NSStatusBar.system.removeStatusItem(statusItem)
+            self.statusItem = nil
+        }
         if let eventMonitor {
             NSEvent.removeMonitor(eventMonitor)
             self.eventMonitor = nil
