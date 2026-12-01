@@ -608,10 +608,14 @@ private struct MonitorView: View {
                 Spacer(minLength: 0)
                 footer
             }
-            .padding(20)
+            // 顶部 44 = 标题栏 32 + 视觉留白 12。窗口用 .fullSizeContentView 时标题栏
+            // 压在内容之上，不留出这段高度，header 的三个圆钮会落进标题栏区域点不动，
+            // footer 也会被挤到窗口底边之外被裁掉。
+            .padding(EdgeInsets(top: 44, leading: 20, bottom: 20, trailing: 20))
             .foregroundStyle(.white)
         }
-        .frame(width: 460, height: 778)
+        .frame(width: 460, height: 842)
+        .ignoresSafeArea()
         .background(Color.clear)
         .preferredColorScheme(.dark)
     }
@@ -2137,7 +2141,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 778),
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 842),
             styleMask: [.titled, .fullSizeContentView, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -2158,7 +2162,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let rootView = MonitorView()
             .environmentObject(model)
             .environmentObject(traffic)
-            .frame(width: 460, height: 778)
+            .frame(width: 460, height: 842)
         let hostingController = NSHostingController(rootView: rootView)
         window.contentView = hostingController.view
         var restoredPosition = false
@@ -2174,9 +2178,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let visibleFrame = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         let headerRect = NSRect(
             x: window.frame.minX,
-            y: window.frame.maxY - 54,
-            width: window.frame.width - 96,
-            height: 54
+            y: window.frame.maxY - 90,
+            width: window.frame.width - 124,
+            height: 90
         )
         if !restoredPosition || !visibleFrame.contains(headerRect) {
             window.center()
@@ -2402,7 +2406,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         guard let window = monitorWindow, event.window === window else { return event }
         let location = event.locationInWindow
         let contentSize = window.contentView?.bounds.size ?? .zero
-        let inHeader = location.y >= contentSize.height - 54 && location.x < contentSize.width - 96
+        // 热区必须与 header 的实际位置一致：顶部让出 44（标题栏 32 + 留白 12），
+        // header 高 34，所以只有 顶-78 .. 顶-44 这一段是标题区；
+        // 右侧 124 以右是三个圆钮，落进热区会被吞掉点击事件。
+        let inHeaderY = location.y >= contentSize.height - 78 && location.y <= contentSize.height - 44
+        let inHeader = inHeaderY && location.x < contentSize.width - 124
 
         if event.type == .leftMouseDown {
             guard inHeader else { return event }
@@ -2515,7 +2523,8 @@ private struct GProxyUI {
             let view = MonitorView()
                 .environmentObject(m)
                 .environmentObject(t)
-            try? GProxyUI.render(view, size: NSSize(width: 460, height: 778))
+                .frame(width: 460, height: 842)
+            try? GProxyUI.render(view, size: NSSize(width: 460, height: 842))
                 .write(to: URL(fileURLWithPath: outPath))
             print("rendered=\(outPath)")
             exit(0)
