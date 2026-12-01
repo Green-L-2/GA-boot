@@ -39,7 +39,14 @@ for arg in "$@"; do
     --restart)          RESTART=1 ;;
     --json)             JSON=1 ;;
     --dry-run)          DRY_RUN=1 ;;
-    --selfcheck-wait=*) SELFCHECK_WAIT="${arg#*=}" ;;
+    --selfcheck-wait=*) SELFCHECK_WAIT="${arg#*=}"
+                        # 就地校验：放到后面会被「端口未定」等更早的 exit 挡掉，等于没校验。
+                        if [[ "$SELFCHECK_WAIT" != <-> ]]; then
+                          print -u2 -- "参数错误：--selfcheck-wait 必须是 0-60 的整数（收到：$SELFCHECK_WAIT）"
+                          exit 1
+                        fi
+                        if (( SELFCHECK_WAIT > 60 )); then SELFCHECK_WAIT=60; fi ;;
+    --*)                print -u2 -- "参数错误：未知选项 $arg"; exit 1 ;;
     *[!0-9]*)           print -u2 -- "参数错误：端口必须是数字。"; exit 1 ;;
     *)                  PORT="$arg" ;;
   esac
@@ -210,7 +217,9 @@ if [ -n "$ls_pid" ]; then
   SELF_RAN=1
   SELF_PID="$ls_pid"
   via_proxy=$(lsof -nP -a -p "$ls_pid" -iTCP:$PORT 2>/dev/null | grep -c ESTABLISHED)
-  direct=$(lsof -nP -a -p "$ls_pid" -iTCP 2>/dev/null | grep -v 127.0.0.1 | grep -c ESTABLISHED)
+  # 排除环回要同时含 [::1]（lsof -nP 对 v6 环回显示为 "TCP [::1]:x->[::1]:y"），
+  # 否则本机回环连接会被算成「外部直连」，自检直接 FAIL。
+  direct=$(lsof -nP -a -p "$ls_pid" -iTCP 2>/dev/null | grep -v -e '127\.0\.0\.1' -e '\[::1\]' | grep -c ESTABLISHED)
   SELF_VIA=${via_proxy:-0}; SELF_DIRECT=${direct:-0}
   log "language_server PID: $ls_pid"
   log "到代理 $PORT 的连接数: $SELF_VIA"

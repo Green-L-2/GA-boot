@@ -42,7 +42,8 @@ fi
 # GPROXY_SCUTIL_BIN 仅用于测试：把系统代理读取替换成固定输出
 SCUTIL="${GPROXY_SCUTIL_BIN:-scutil}"
 
-usage() { sed -n '2,22p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//' }
+# 帮助文本只打印文件头注释：范围必须止于最后一行注释，越过一行就会把代码当帮助打出来。
+usage() { sed -n '2,20p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//' }
 
 while (( $# > 0 )); do
   case "$1" in
@@ -89,15 +90,37 @@ socks_on=0; [[ "$socks_enable" == "1" && -n "$socks_port" ]] && socks_on=1
 sysproxy_on=0; (( http_on == 1 || socks_on == 1 )) && sysproxy_on=1
 
 # ---------- 缓存（上次校验通过的端口） ----------
+# 超过 CACHE_TTL 的缓存不再采信：它只在「完整解析」里当兜底线索（本来还要重新校验），
+# 但 --quick 是不校验就直接采纳的，陈旧端口会让界面首屏显示一个早就不存在的代理。
+CACHE_TTL=86400
 cache_port=""
+cache_age=""
 if [[ -f "$CACHE" ]]; then
-  cache_port=$(python3 -c 'import json,sys
+  cache_parsed=$(python3 -c 'import json,sys,time
 try:
     d=json.load(open(sys.argv[1]))
-    p=d.get("port")
-    print(p if isinstance(p,int) else "")
 except Exception:
-    pass' "$CACHE" 2>/dev/null || true)
+    sys.exit(0)
+p=d.get("port")
+if not isinstance(p,int):
+    sys.exit(0)
+s=d.get("saved_at")
+age="" if not isinstance(s,(int,float)) else str(int(time.time()-s))
+sch=d.get("scheme")
+sch=sch if isinstance(sch,str) and sch else "http"
+print(p, age, sch)' "$CACHE" 2>/dev/null || true)
+  if [[ -n "$cache_parsed" ]]; then
+    cache_port="${cache_parsed%% *}"
+    rest="${cache_parsed#* }"
+    cache_age="${rest%% *}"
+    cache_scheme="${rest#* }"
+    [[ "$cache_age" == "$cache_scheme" ]] && cache_age=""
+  fi
+fi
+# 没有 saved_at（旧格式缓存）或超过 TTL 一律不采信：证明不了新鲜就当它已经失效，
+# 代价只是少一条兜底线索（完整解析里的缓存本来也要重新校验）。
+if [[ -z "$cache_age" ]] || (( cache_age > CACHE_TTL )); then
+  cache_port=""
 fi
 
 # ---------- 校验 ----------
@@ -136,7 +159,9 @@ elif (( QUICK == 1 )); then
   elif (( socks_on == 1 )); then
     set_found "$socks_port" socks5h system_proxy 0
   elif [[ -n "$cache_port" ]]; then
-    set_found "$cache_port" http cache 0
+    # scheme 也必须沿用缓存里的：代理只开 SOCKS 时写死 http 会让界面拿到的
+    # 代理地址从第一次轮询起就不可用。
+    set_found "$cache_port" "${cache_scheme:-http}" cache 0
   fi
 else
   if (( http_on == 1 )); then try_hint "$http_port" system_proxy || true; fi
@@ -202,8 +227,9 @@ t_end=$EPOCHREALTIME
 elapsed=$(printf '%.2f' $(( t_end - t_start )))
 
 if [[ -n "$found_port" && "$found_verified" == "1" ]]; then
-  mkdir -p "$CACHE_DIR" 2>/dev/null || true
-  print -r -- "{\"port\":$found_port,\"scheme\":\"$found_scheme\",\"source\":\"$found_source\"}" >| "$CACHE" 2>/dev/null || true
+  mkdir -p "$CACHE_DIR" 2>/dev/null && chmod 700 "$CACHE_DIR" 2>/dev/null || true
+  # 带上时间戳与校验结果：没有这两项时缓存永不过期，代理关了半年也照样被当真。
+  print -r -- "{\"port\":$found_port,\"scheme\":\"$found_scheme\",\"source\":\"$found_source\",\"verified\":1,\"saved_at\":$(date +%s)}" >| "$CACHE" 2>/dev/null || true
 fi
 
 proxy_url=""

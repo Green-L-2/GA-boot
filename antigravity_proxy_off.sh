@@ -28,7 +28,9 @@ if pgrep -f 'Antigravity.app/Contents/MacOS/Antigravity' >/dev/null 2>&1; then
   osascript -e 'tell application "Antigravity" to quit' 2>/dev/null
   sleep 3
   pkill -9 -f 'Antigravity.app/Contents/MacOS/Antigravity' 2>/dev/null || true
-  pkill -9 -f 'language_server --standalone' 2>/dev/null || true
+  # 必须带完整路径匹配：只写 'language_server --standalone' 会命中任意目录下的同名进程，
+  # 在别人机器上可能顺手杀掉无关程序。口径与 antigravity_proxy_on.sh 的 LS_PATTERN 保持一致。
+  pkill -9 -f 'Antigravity.app/Contents/Resources/bin/language_server' 2>/dev/null || true
   echo "Antigravity 已退出。"
 else
   echo ""

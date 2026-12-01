@@ -65,7 +65,9 @@ if [[ -z "$MONITOR_PROXY" ]]; then
     MONITOR_PROXY="socks5h://127.0.0.1:$SOCKS_PT"
   fi
 fi
-# 仍然取不到就交给界面自己检测，别塞一个写死的 10909 让它显示错的端口。
+# 仍然取不到就给一个占位值：界面拿到它时 proxyAvailable 是 false，
+# 页脚显示「未检测到代理端口」而不是这个端口号，随后第一次轮询就会重判。
+# 真要用它当代理，必须等界面自己检测成功——这里不做任何「大概是这个端口」的猜测。
 [[ -n "$MONITOR_PROXY" ]] || MONITOR_PROXY="http://127.0.0.1:10909"
 
 print -r -- "$(date '+%F %T') 打开监控界面 proxy=$MONITOR_PROXY" > "$LOG"

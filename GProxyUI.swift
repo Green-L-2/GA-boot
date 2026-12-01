@@ -143,6 +143,16 @@ private final class TrafficModel: ObservableObject {
             return []
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        // 正常情况下 -s 1 -L 2 两秒就退出。这里仍要设上限：
+        // sampleNettop 跑在 detached task 里，一旦 nettop 卡住，await 永不返回，
+        // 流量卡就停在最后一次读数上，且每轮都会再起一个进程。
+        let deadline = Date().addingTimeInterval(8)
+        while process.isRunning && Date() < deadline {
+            usleep(50_000)
+        }
+        if process.isRunning {
+            terminateProcessTree(process.processIdentifier)
+        }
         process.waitUntilExit()
 
         var baselineSeen = Set<Int32>()
@@ -641,6 +651,7 @@ private struct MonitorView: View {
             }
             .buttonStyle(.plain)
             .help("诊断")
+            .accessibilityLabel("环境诊断")
             Button(action: { NSApp.keyWindow?.miniaturize(nil) }) {
                 Image(systemName: "minus")
                     .font(.system(size: 10, weight: .bold))
@@ -650,6 +661,7 @@ private struct MonitorView: View {
             }
             .buttonStyle(.plain)
             .help("最小化")
+            .accessibilityLabel("最小化窗口")
             Button(action: { NSApp.terminate(nil) }) {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
@@ -659,6 +671,7 @@ private struct MonitorView: View {
             }
             .buttonStyle(.plain)
             .help("关闭监控")
+            .accessibilityLabel("结束监控并退出")
         }
     }
 
@@ -1327,6 +1340,101 @@ private func runScriptSync(
     arguments: [String],
     timeout: TimeInterval? = nil
 ) -> (stdout: String, stderr: String, code: Int32) {
+    // 只保留一层实现：超时、双路并发读、子孙进程清理都在 runProcessSync 里。
+    // 之前这里有第二份几乎相同的代码，且它的超时分支只 terminate 根进程，
+    // 脚本里的子进程会变成孤儿继续跑。
+    let run = runProcessSync(script: script, arguments: arguments, timeout: timeout)
+    return (run.stdout, run.stderr, run.code)
+}
+
+/// 统一的「跑脚本 + 双路并发读 + 超时兜底」实现。
+/// CLI 入口（--diagnose）和界面入口都必须走它：以前 CLI 那份是自己写的循环，
+/// 没有超时，脚本卡住就只能靠外面 kill，没法作为超时分支的验证手段。
+private struct ScriptRun {
+    let stdout: String
+    let stderr: String
+    let code: Int32
+    let timedOut: Bool
+}
+
+/// 收集某进程的全部子孙 PID 及其启动时间。
+/// 记录启动时间是为了在 3 秒宽限期后确认「还是同一个进程」再动手——
+/// 子进程被 TERM 后会被 launchd 收养，此时 pid 可能已经被复用，
+/// 仅凭 pid 直接 SIGKILL 有杀错无关进程的风险。
+private func processTreeSnapshot(of root: pid_t) -> [pid_t: String] {
+    var snapshot: [pid_t: String] = [:]
+    var queue: [pid_t] = [root]
+    while let current = queue.popLast() {
+        let children = childPIDs(of: current)
+        for child in children where snapshot[child] == nil {
+            snapshot[child] = processStartTime(of: child)
+            queue.append(child)
+        }
+    }
+    return snapshot
+}
+
+private func childPIDs(of parent: pid_t) -> [pid_t] {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+    process.arguments = ["-P", String(parent)]
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = Pipe()
+    guard (try? process.run()) != nil else { return [] }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return String(decoding: data, as: UTF8.self)
+        .split(whereSeparator: { $0.isNewline })
+        .compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
+}
+
+private func processStartTime(of pid: pid_t) -> String {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/ps")
+    process.arguments = ["-o", "lstart=", "-p", String(pid)]
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = Pipe()
+    guard (try? process.run()) != nil else { return "" }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// 收尾一棵进程树：先快照子孙，TERM 根进程，宽限期后按「pid + 启动时间」双条件清理残留。
+/// 不这么做的话，脚本被 TERM 时它起的后台子进程会变成孤儿，一直挂着。
+private func terminateProcessTree(_ root: pid_t) {
+    let snapshot = processTreeSnapshot(of: root)
+    kill(root, SIGTERM)
+    let deadline = Date().addingTimeInterval(3)
+    while kill(root, 0) == 0 && Date() < deadline {
+        usleep(50_000)
+    }
+    if kill(root, 0) == 0 { kill(root, SIGKILL) }
+    for (pid, started) in snapshot {
+        guard kill(pid, 0) == 0 else { continue }
+        guard !started.isEmpty, processStartTime(of: pid) == started else { continue }
+        kill(pid, SIGKILL)
+    }
+}
+
+/// 两个读 pipe 的线程与主线程之间的最小同步点。
+private final class OutputBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var out = Data()
+    private var err = Data()
+
+    func setOut(_ data: Data) { lock.lock(); out = data; lock.unlock() }
+    func setErr(_ data: Data) { lock.lock(); err = data; lock.unlock() }
+    func snapshot() -> (out: Data, err: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (out, err)
+    }
+}
+
+private func runProcessSync(script: URL, arguments: [String], timeout: TimeInterval?) -> ScriptRun {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/zsh")
     process.arguments = [script.path] + arguments
@@ -1337,31 +1445,41 @@ private func runScriptSync(
     do {
         try process.run()
     } catch {
-        return ("", "执行失败：(error.localizedDescription)", -1)
+        return ScriptRun(stdout: "", stderr: "执行失败：\(error.localizedDescription)", code: -1, timedOut: false)
     }
+    // 两个 pipe 必须并发读，否则 64KB 缓冲写满会互相卡死。
+    // 结果装在带锁的盒子里：group.wait 有可能超时先返回，那时闭包还在写，
+    // 直接读写这两个 var 就是跨线程竞争。
+    let group = DispatchGroup()
+    let box = OutputBox()
+    DispatchQueue.global(qos: .userInitiated).async(group: group) {
+        box.setOut(outPipe.fileHandleForReading.readDataToEndOfFile())
+    }
+    DispatchQueue.global(qos: .userInitiated).async(group: group) {
+        box.setErr(errPipe.fileHandleForReading.readDataToEndOfFile())
+    }
+    var timedOut = false
     if let timeout {
         let deadline = Date().addingTimeInterval(timeout)
         while process.isRunning && Date() < deadline {
             usleep(50_000)
         }
-        if process.isRunning { process.terminate() }
+        if process.isRunning {
+            timedOut = true
+            // 连子孙一起收：只 terminate 根进程会留下孤儿 curl/pgrep 继续跑。
+            terminateProcessTree(process.processIdentifier)
+        }
     }
-    // 两个 pipe 必须并发读，否则 64KB 缓冲写满会互相卡死（同 runDoctorProcess）
-    let group = DispatchGroup()
-    var outData = Data()
-    var errData = Data()
-    DispatchQueue.global(qos: .userInitiated).async(group: group) {
-        outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-    }
-    DispatchQueue.global(qos: .userInitiated).async(group: group) {
-        errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-    }
-    group.wait()
+    // 读端也不能无限等：孙进程可能还握着写端。
+    _ = group.wait(timeout: .now() + 3)
+    if process.isRunning { _ = group.wait(timeout: .now() + 2) }
     process.waitUntilExit()
-    return (
-        String(decoding: outData, as: UTF8.self),
-        String(decoding: errData, as: UTF8.self),
-        process.terminationStatus
+    let captured = box.snapshot()
+    return ScriptRun(
+        stdout: String(decoding: captured.out, as: UTF8.self),
+        stderr: String(decoding: captured.err, as: UTF8.self),
+        code: process.terminationStatus,
+        timedOut: timedOut
     )
 }
 
@@ -1416,38 +1534,55 @@ private func runLaunch(port: String, restart: Bool) -> LaunchOutcome? {
     return decoded
 }
 
+/// 诊断脚本的超时。脚本内部各阶段都有 curl --max-time，正常 20 秒内结束；
+/// 给到 45 秒是给「网络全不通 + 候选端口扫描」留余量。超时后必须收尾，
+/// 否则界面上会永远停在「检查中」，连重新检查的按钮都被禁掉。
+private let doctorTimeout: TimeInterval = 45
+
+private enum DoctorRunError: LocalizedError {
+    case timedOut(seconds: Int)
+    case scriptMissing
+    case launchFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .timedOut(let seconds):
+            return "诊断超过 \(seconds) 秒没有结果，已中止。请检查网络或代理客户端后重试。"
+        case .scriptMissing:
+            return "没有传入诊断脚本路径。"
+        case .launchFailed(let detail):
+            return "诊断脚本没能执行：\(detail)"
+        }
+    }
+}
+
 private func runDoctorProcess(arguments: [String], completion: @escaping (Result<DoctorOutput, Error>) -> Void) {
+    guard let script = arguments.first else {
+        DispatchQueue.main.async {
+            completion(.failure(DoctorRunError.scriptMissing))
+        }
+        return
+    }
+    let rest = Array(arguments.dropFirst())
     DispatchQueue.global(qos: .userInitiated).async {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        process.arguments = arguments
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        do {
-            try process.run()
-        } catch {
-            DispatchQueue.main.async { completion(.failure(error)) }
+        let run = runProcessSync(
+            script: URL(fileURLWithPath: script),
+            arguments: rest,
+            timeout: doctorTimeout
+        )
+        if run.timedOut {
+            DispatchQueue.main.async {
+                completion(.failure(DoctorRunError.timedOut(seconds: Int(doctorTimeout))))
+            }
             return
         }
-        // 两个 pipe 必须并发读：串行读到 EOF 时，若另一路缓冲写满（64KB）
-        // 子进程会阻塞在写、永远不退出，waitUntilExit 就等死。
-        let group = DispatchGroup()
-        var outData = Data()
-        var errData = Data()
-        DispatchQueue.global(qos: .userInitiated).async(group: group) {
-            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        if run.code == -1 {
+            DispatchQueue.main.async {
+                completion(.failure(DoctorRunError.launchFailed(run.stderr)))
+            }
+            return
         }
-        DispatchQueue.global(qos: .userInitiated).async(group: group) {
-            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        }
-        group.wait()
-        process.waitUntilExit()
-        let output = DoctorOutput(
-            stdout: String(decoding: outData, as: UTF8.self),
-            stderr: String(decoding: errData, as: UTF8.self)
-        )
+        let output = DoctorOutput(stdout: run.stdout, stderr: run.stderr)
         DispatchQueue.main.async { completion(.success(output)) }
     }
 }
@@ -1870,6 +2005,7 @@ private struct DiagnosticsView: View {
             }
             .buttonStyle(.plain)
             .help("关闭")
+            .accessibilityLabel("关闭环境诊断窗口")
         }
     }
 
@@ -2691,26 +2827,16 @@ private struct GProxyUI {
             // 这里必须同步执行：runDoctorProcess 会把 completion 派回主队列，
             // 而 CLI 模式主线程没有 runloop，等信号量会死锁。
             let passThrough = Array(arguments.drop(while: { $0 != "--diagnose" }).dropFirst())
-            var doctorArguments = [script.path, "--timeout", "4"]
+            var doctorArguments = ["--timeout", "4"]
             doctorArguments.append(contentsOf: passThrough)
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            process.arguments = doctorArguments
-            let outPipe = Pipe()
-            let errPipe = Pipe()
-            process.standardOutput = outPipe
-            process.standardError = errPipe
-            do {
-                try process.run()
-            } catch {
-                FileHandle.standardError.write(Data("执行失败：\(error.localizedDescription)\n".utf8))
+            // 走与界面完全相同的实现（含超时），否则这里验不通超时分支。
+            let run = runProcessSync(script: script, arguments: doctorArguments, timeout: doctorTimeout)
+            if run.timedOut {
+                FileHandle.standardError.write(Data("诊断超时（\(Int(doctorTimeout)) 秒）\n".utf8))
                 exit(1)
             }
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            let stdout = String(decoding: outData, as: UTF8.self)
-            let stdoutErr = String(decoding: errData, as: UTF8.self)
+            let stdout = run.stdout
+            let stdoutErr = run.stderr
             guard let data = stdout.data(using: .utf8),
                   let report = try? JSONDecoder().decode(DoctorReport.self, from: data) else {
                 FileHandle.standardError.write(Data(("解码失败：" + stdoutErr).utf8))
@@ -2798,16 +2924,23 @@ private struct GProxyUI {
         }
 
         if arguments.contains("--error") {
+            // 缺值时必须退回默认文案：越界取下标在 Swift 里是 trap，不是抛错。
             let messageIndex = arguments.firstIndex(of: "--message")
-            let message = messageIndex.map { arguments[$0 + 1] } ?? "启动失败，请查看日志。"
+            let message = messageIndex.flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
+                ?? "启动失败，请查看日志。"
             _ = runBrandDialog(title: "启动没有完成", message: message, primaryTitle: "知道了")
             exit(0)
         }
 
+        // 三个都要防越界与非法值：Swift 的 Array 越界和 Double→UInt64 的负数/NaN
+        // 都是 trap（实测 rc=133），一次手滑参数就能把窗口直接崩掉。
         let proxyIndex = arguments.firstIndex(of: "--proxy")
         let intervalIndex = arguments.firstIndex(of: "--interval")
-        let proxy = proxyIndex.map { arguments[$0 + 1] } ?? "http://127.0.0.1:10909"
-        let interval = intervalIndex.flatMap { Double(arguments[$0 + 1]) } ?? 2
+        let proxy = proxyIndex.flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
+            ?? "http://127.0.0.1:10909"
+        let rawInterval = intervalIndex.flatMap { $0 + 1 < arguments.count ? Double(arguments[$0 + 1]) : nil } ?? 2
+        // 非法/越界一律退回默认；下限 0.2 防止 0 或负数变成忙循环或 trap。
+        let interval = rawInterval.isFinite ? min(max(rawInterval, 0.2), 60) : 2
         let delegate = AppDelegate(proxy: proxy, interval: interval)
         application.delegate = delegate
         application.run()

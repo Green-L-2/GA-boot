@@ -86,8 +86,10 @@ if [[ -f "$APP_PATH/Contents/Info.plist" ]]; then
     "$APP_PATH/Contents/Info.plist" 2>/dev/null || true)
 fi
 
-MAIN_PATTERN='Contents/MacOS/Antigravity'
-LS_PATTERN='Contents/Resources/bin/language_server'
+# 进程模式跟着 --app 走：写死 'Contents/MacOS/Antigravity' 时，--app 指到别的
+# 安装位置也照样会命中任意同名进程，判出来的 PID 可能不是这台机器上真正在跑的那个。
+MAIN_PATTERN="$APP_PATH/Contents/MacOS/Antigravity"
+LS_PATTERN="$APP_PATH/Contents/Resources/bin/language_server"
 main_pid=$(pgrep -f "$MAIN_PATTERN" 2>/dev/null | head -1 || true)
 ls_pid=$(pgrep -f "$LS_PATTERN" 2>/dev/null | head -1 || true)
 
@@ -244,8 +246,13 @@ else
   lt1=$EPOCHREALTIME
   inj_lsof=$(printf '%.2f' $(( lt1 - lt0 )))
   if [[ -n "$lsof_out" ]]; then
-    inj_via=$(print -r -- "$lsof_out" | grep ESTABLISHED | grep -c -- ":$match_port" || true)
-    inj_direct=$(print -r -- "$lsof_out" | grep ESTABLISHED | grep ':443' | grep -v -c '127\.0\.0\.1' || true)
+    # 端口号必须整段匹配：":1090" 是 ":10909" 的前缀，不加边界会把 10909 的连接
+    # 算进 1090 的账上（候选表里 1080/10809、7890/7897 这类同前缀端口很常见）。
+    inj_via=$(print -r -- "$lsof_out" | grep ESTABLISHED | grep -c -E ":$match_port([[:space:]]|$)" || true)
+    # 环回必须同时排除 127.0.0.1 与 [::1]：lsof -nP 的 v6 环回显示成
+    # "TCP [::1]:57050->[::1]:57051"，只匹配 127.0.0.1 会把它误算成外部直连，
+    # 从而把正常的内网连接判成「未经代理」。
+    inj_direct=$(print -r -- "$lsof_out" | grep ESTABLISHED | grep ':443' | grep -v -e '127\.0\.0\.1' -e '\[::1\]' | grep -c . || true)
   fi
   inj_via=${inj_via:-0}; inj_direct=${inj_direct:-0}
   if (( inj_via > 0 && inj_direct == 0 )); then
@@ -359,15 +366,19 @@ fi
 
 if (( DO_SAVE == 1 )); then
   snap_dir="$HOME/Library/Application Support/GProxy/diagnostics"
-  mkdir -p "$snap_dir"
+  # 快照里有 PID、App 路径、代理端口与逐 host 探测结果，属本机诊断数据，
+  # 不需要让同机其他用户读。默认 mkdir 给的是 755。
+  mkdir -p "$snap_dir" && chmod 700 "$snap_dir" 2>/dev/null || true
   base=$(date +%Y%m%d-%H%M%S)
   snap="$snap_dir/$base.json"
   n=2
   while [[ -e "$snap" ]]; do snap="$snap_dir/$base-$n.json"; n=$((n+1)); done
   if print -r -- "$out" | python3 -m json.tool >| "$snap" 2>/dev/null; then
+    chmod 600 "$snap" 2>/dev/null || true
     print -u2 -- "快照已保存：$snap"
   else
     print -r -- "$out" >| "$snap"
+    chmod 600 "$snap" 2>/dev/null || true
     print -u2 -- "快照已保存（未格式化）：$snap"
   fi
 fi
