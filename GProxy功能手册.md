@@ -251,6 +251,29 @@ zsh gproxy_doctor.sh --save         # 存一份带时间戳的快照
 
 报告里的「地区」一项永远标 `user_attested_` 前缀 —— 那是你自述的结论，不是脚本测出来的。
 
+### 数据落在哪、什么权限
+
+| 路径 | 存什么 | 权限 |
+|---|---|---|
+| `~/Library/Application Support/GProxy/diagnostics/` | `--save` 生成的诊断快照（JSON） | 目录 `700`、文件 `600` |
+| `~/Library/Application Support/GProxy/last_port.json` | 上次验证可用的代理端口、协议、时间戳 | 文件 `600` |
+
+两者都只有本用户可读写。里面不含 token、邮箱、keychain 内容，只记 PID、App 路径、代理端口和各域名的探测结果。
+
+快照文件名就是保存时间（如 `20261202-073143.json`），可以直接拿两份对比。
+
+### 卡住的时候会发生什么
+
+所有会起外部进程的地方都有上限，不会永久卡在「检查中」：
+
+| 位置 | 上限 | 超时后 |
+|---|---|---|
+| 诊断脚本整体 | 45 秒 | 界面显示「诊断超时（45 秒）」，连子孙进程一起收掉 |
+| 脚本里每个域名的 `curl` | 4 秒 | 记一条不通，继续下一个 |
+| 读 `nettop`（流量） | 8 秒 | 结束进程树，这一轮不更新流量 |
+| 读 `ps` / `pgrep` | 5 秒 | 返回空，不影响其他卡片 |
+| 脚本退出 / 被中断 | — | 自动删掉临时目录 |
+
 ### 查看启动日志
 
 ```zsh
@@ -301,7 +324,7 @@ cd <项目目录>
 |---|---|---|
 | `GPROXY_HOME` | 覆盖脚本查找的根目录 | 脚本所在目录 |
 | `GPROXY_MONITOR_APP` | 指定 GProxyMonitor.app 路径 | 与脚本同级或上一级 |
-| `GPROXY_ANTIGRAVITY_APP` | 指定 Antigravity 安装路径（流量进程识别用） | `/Applications/Antigravity.app` |
+| `GPROXY_ANTIGRAVITY_APP` | 指定 Antigravity 安装路径（诊断、启动、退出、流量识别四处都跟着它走） | `/Applications/Antigravity.app` |
 | `GPROXY_PORT` | 覆盖 `gproxy_port.sh` 的查找路径 | 与监控 App 同级或打包内 |
 | `GPROXY_ON` | 覆盖 `antigravity_proxy_on.sh` 的查找路径 | 同上 |
 | `GPROXY_DOCTOR` | 覆盖 `gproxy_doctor.sh` 的查找路径 | 同上 |

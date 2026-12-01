@@ -26,8 +26,29 @@
 
 set -u
 
-MAIN_PATTERN='Antigravity.app/Contents/MacOS/Antigravity'
-LS_PATTERN='Antigravity.app/Contents/Resources/bin/language_server'
+# 应用路径必须和诊断脚本、界面用同一条来源：都认 GPROXY_ANTIGRAVITY_APP。
+# 以前这里用 -a Antigravity 按名字启动，装了两份时 LaunchServices 选哪份不由我们决定，
+# 而 doctor 报的是另一份，结果「检查说没跑，其实跑了」或反过来。
+# pgrep / pkill 的 -f 走的是扩展正则，不是字面匹配。直接把路径塞进去有两个坑：
+#   'Antigravity.app' 里的 '.' 会当通配符，也能匹配 AntigravityXapp；
+#   路径里带 '(' '[' '+' 时（例如 /Users/x/App (beta)/Antigravity.app）整个模式失配，
+#   结果是「正在运行也说没运行」，on.sh 会重复拉起、off.sh 说没在运行直接跳过。
+# 逐字符转义正则元字符，其余脚本共用同一份实现。
+regex_escape() {
+  local s="$1" out="" ch i
+  for (( i = 1; i <= ${#s}; i++ )); do
+    ch="${s[i]}"
+    case "$ch" in
+      '\\'|'.'|'['|']'|'('|')'|'{'|'}'|'*'|'+'|'?'|'|'|'^'|'$') out="$out\\$ch" ;;
+      *) out="$out$ch" ;;
+    esac
+  done
+  print -rn -- "$out"
+}
+
+APP_PATH="${GPROXY_ANTIGRAVITY_APP:-/Applications/Antigravity.app}"
+MAIN_PATTERN="$(regex_escape "$APP_PATH/Contents/MacOS/Antigravity")"
+LS_PATTERN="$(regex_escape "$APP_PATH/Contents/Resources/bin/language_server")"
 
 PORT=""
 RESTART=0
@@ -112,6 +133,24 @@ fail() {  # stage message
   exit 1
 }
 
+# 优雅退出必须带超时。osascript 的 quit 是同步等待目标应用应答 Apple Event，
+# 应用如果卡死（转菊花 / 无响应），这个调用也一起卡死，脚本再也走不到后面的
+# pkill —— 表现就是「点重启后一直转圈，什么都没发生」。
+# 这里把 osascript 扔到后台，最多等 5 秒，超时就杀掉继续走强杀分支。
+graceful_quit() {  # app_name
+  local name="$1" pid i=0
+  osascript -e "tell application \"$name\" to quit" >/dev/null 2>&1 &
+  pid=$!
+  while (( i < 50 )); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+    (( i++ ))
+  done
+  kill -9 "$pid" 2>/dev/null
+  log "优雅退出超时（5 秒无响应），改为强制结束"
+  return 1
+}
+
 log "========== Antigravity 代理启动（单应用作用域） =========="
 
 # 1. 迁移清理：清掉旧版 launchctl 方案可能遗留的全局代理变量
@@ -176,7 +215,8 @@ fi
 if pgrep -f "$MAIN_PATTERN" >/dev/null 2>&1; then
   if [ "$RESTART" = "1" ]; then
     log "Antigravity 正在运行，先退出..."
-    osascript -e 'tell application "Antigravity" to quit' 2>/dev/null
+    # 同样按 APP_PATH 退出：装了两份时只退我们启动的那一份。
+    graceful_quit "${APP_PATH:t:r}"
     sleep 3
     pkill -9 -f "$MAIN_PATTERN" 2>/dev/null
     pkill -9 -f "$LS_PATTERN" 2>/dev/null
@@ -198,8 +238,8 @@ if ! open --env HTTP_PROXY="$proxy" \
      --env https_proxy="$proxy" \
      --env NO_PROXY="localhost,127.0.0.1,::1" \
      --env no_proxy="localhost,127.0.0.1,::1" \
-     -a Antigravity; then
-  fail "open_failed" "无法启动 Antigravity，请检查应用是否已安装"
+     -a "$APP_PATH"; then
+  fail "open_failed" "无法启动 Antigravity（$APP_PATH），请检查应用是否已安装"
 fi
 log "已启动 Antigravity（代理 $proxy，仅本应用生效）"
 

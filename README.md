@@ -104,13 +104,17 @@ cd gproxy
 
 退出码只表示脚本本身跑没跑成（`0` 正常、`2` 参数错），诊断结论写在 JSON 里，不影响退出码。
 
+诊断快照与端口缓存都落在 `~/Library/Application Support/GProxy/` 下：`diagnostics/` 存 `--save` 的快照，`last_port.json` 存上次可用的代理端口。目录权限 `700`、文件权限 `600`，只有本用户可读写——里面虽然没有凭据，但含 App 路径与 PID，没必要给别人看。
+
+所有会起外部进程的路径都有上限：诊断脚本 45 秒、脚本内的 `curl` 每人 4 秒、界面上读 `nettop` / `ps` / `pgrep` 各 8 秒或 5 秒。超时后连子孙进程一起收掉，不会留下孤儿进程或卡在「检查中」。
+
 ## 配置
 
 | 环境变量 | 作用 | 默认值 |
 |---|---|---|
 | `GPROXY_HOME` | 覆盖脚本查找的根目录 | 脚本所在目录 |
 | `GPROXY_MONITOR_APP` | 指定 `GProxyMonitor.app` 路径 | 与脚本同级或上一级 |
-| `GPROXY_ANTIGRAVITY_APP` | 指定 Antigravity 安装路径（流量识别用） | `/Applications/Antigravity.app` |
+| `GPROXY_ANTIGRAVITY_APP` | 指定 Antigravity 安装路径（诊断、启动、退出、流量识别都跟着它走） | `/Applications/Antigravity.app` |
 | `GPROXY_PORT` | 覆盖 `gproxy_port.sh` 路径（监控卡找脚本用） | 与监控 App 同级或打包内 |
 | `GPROXY_ON` | 覆盖 `antigravity_proxy_on.sh` 路径 | 同上 |
 | `GPROXY_DOCTOR` | 覆盖 `gproxy_doctor.sh` 路径 | 同上 |
@@ -169,7 +173,9 @@ make_app_icon.swift             图标绘制脚本
 - 诊断面板里的代理判定依赖 `lsof` 观察 language_server 的实际连接；系统开了代理但客户端不跟随的情况只能靠这一项发现。
 - 监控窗口关闭（点叉号或菜单栏退出）即结束监控，累计流量与统计随之清零；最小化不会。
 - 仅支持 macOS。系统代理支持 HTTP/HTTPS 与 SOCKS；PAC 自动配置脚本不处理。
-- 端口自动检测依赖「拿候选端口当代理去连 oauth2.googleapis.com」。代理客户端没开时扫不到任何端口，只能等它起来再点重试。
+- 端口自动检测依赖「拿候选端口当代理去连 oauth2.googleapis.com」。代理客户端没开时扫不到任何端口，只能等它起来再点重试。端口缓存有效期 24 小时，过期不用（避免代理客户端换了端口还拿旧值去连）。
+- 应用路径里含空格、括号、加号没问题；脚本在拿它做 `pgrep -f` / `pkill -f` 匹配前会先做正则转义，不会误杀同名进程。
+- 若 Antigravity 卡住不响应退出请求，脚本最多等 5 秒后强制结束，不会让「关闭代理」永远停在原地。
 
 ## 免责声明
 

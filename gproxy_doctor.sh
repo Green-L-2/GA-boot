@@ -24,6 +24,21 @@
 set -u
 zmodload zsh/datetime 2>/dev/null || true
 
+# pgrep / pkill 的 -f 走扩展正则，不是字面匹配：路径里的 "." 会当通配符，
+# 带括号或方括号时整个模式会失配，判出来的可能是「没在运行」。
+# 口径与 antigravity_proxy_on.sh 保持一致。
+regex_escape() {
+  local s="$1" out="" ch i
+  for (( i = 1; i <= ${#s}; i++ )); do
+    ch="${s[i]}"
+    case "$ch" in
+      '\\'|'.'|'['|']'|'('|')'|'{'|'}'|'*'|'+'|'?'|'|'|'^'|'$') out="$out\\$ch" ;;
+      *) out="$out$ch" ;;
+    esac
+  done
+  print -rn -- "$out"
+}
+
 APP_PATH="${GPROXY_ANTIGRAVITY_APP:-/Applications/Antigravity.app}"
 TIMEOUT=4
 DO_SAVE=0
@@ -88,8 +103,8 @@ fi
 
 # 进程模式跟着 --app 走：写死 'Contents/MacOS/Antigravity' 时，--app 指到别的
 # 安装位置也照样会命中任意同名进程，判出来的 PID 可能不是这台机器上真正在跑的那个。
-MAIN_PATTERN="$APP_PATH/Contents/MacOS/Antigravity"
-LS_PATTERN="$APP_PATH/Contents/Resources/bin/language_server"
+MAIN_PATTERN="$(regex_escape "$APP_PATH/Contents/MacOS/Antigravity")"
+LS_PATTERN="$(regex_escape "$APP_PATH/Contents/Resources/bin/language_server")"
 main_pid=$(pgrep -f "$MAIN_PATTERN" 2>/dev/null | head -1 || true)
 ls_pid=$(pgrep -f "$LS_PATTERN" 2>/dev/null | head -1 || true)
 
@@ -167,6 +182,13 @@ ok_of() {
 if (( NO_PROBE == 0 )); then
   stage1_ran=1
   tmpd=$(mktemp -d "${TMPDIR:-/tmp}/gproxy_doctor.XXXXXX")
+  # 正常路径末尾会 rm -rf；但被界面 45 秒超时 TERM 掉时走不到那里，
+  # 每超时一次就留一个空目录。挂到 EXIT 上兜住所有退出路径。
+  # 注意信号 trap 必须显式 exit：zsh 里 trap 处理完会接着执行下一行，
+  # 只清目录不退出的话，超时 TERM 之后整段诊断还会继续跑完。
+  cleanup_tmpd() { rm -rf "$tmpd" 2>/dev/null || true }
+  trap cleanup_tmpd EXIT
+  trap 'cleanup_tmpd; exit 143' INT TERM HUP
   t0=$EPOCHREALTIME
   probe_round d "" "$tmpd"
   if [[ -n "$probe_proxy" ]]; then probe_round x "$probe_proxy" "$tmpd"; fi

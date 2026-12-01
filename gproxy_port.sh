@@ -187,6 +187,11 @@ else
       print -r -- "$?|$out" >| "$tmpd/s_$p"
     }
     tmpd=$(mktemp -d "${TMPDIR:-/tmp}/gproxy_port.XXXXXX")
+    # 同 doctor：正常路径会自行清理，但被外层超时杀掉时要靠 trap 兜底。
+    # 信号 trap 里必须 exit，否则 zsh 清完目录会继续往下跑，被杀的进程照旧干活。
+    cleanup_tmpd() { rm -rf "$tmpd" 2>/dev/null || true }
+    trap cleanup_tmpd EXIT
+    trap 'cleanup_tmpd; exit 143' INT TERM HUP
     for p in ${cands[@]}; do probe_one "$p" & done
     wait
     typeset -a socks_retry
@@ -230,6 +235,7 @@ if [[ -n "$found_port" && "$found_verified" == "1" ]]; then
   mkdir -p "$CACHE_DIR" 2>/dev/null && chmod 700 "$CACHE_DIR" 2>/dev/null || true
   # 带上时间戳与校验结果：没有这两项时缓存永不过期，代理关了半年也照样被当真。
   print -r -- "{\"port\":$found_port,\"scheme\":\"$found_scheme\",\"source\":\"$found_source\",\"verified\":1,\"saved_at\":$(date +%s)}" >| "$CACHE" 2>/dev/null || true
+  chmod 600 "$CACHE" 2>/dev/null || true
 fi
 
 proxy_url=""

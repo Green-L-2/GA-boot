@@ -142,10 +142,16 @@ private final class TrafficModel: ObservableObject {
         } catch {
             return []
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        // 正常情况下 -s 1 -L 2 两秒就退出。这里仍要设上限：
-        // sampleNettop 跑在 detached task 里，一旦 nettop 卡住，await 永不返回，
-        // 流量卡就停在最后一次读数上，且每轮都会再起一个进程。
+        // 必须先把读扔到后台：readDataToEndOfFile 会一直阻塞到写端关闭（= 进程退出），
+        // 放在这里就等于「先无限等，再判超时」，那个 8 秒上限永远轮不到。
+        // sampleNettop 跑在 detached task 里，一旦 nettop 卡住，流量卡就永久停在
+        // 最后一次读数上，而且每一轮还会再起一个进程。
+        let box = OutputBox()
+        let group = DispatchGroup()
+        DispatchQueue.global(qos: .utility).async(group: group) {
+            box.setOut(pipe.fileHandleForReading.readDataToEndOfFile())
+        }
+        // 正常情况下 -s 1 -L 2 两秒就退出，给 8 秒是给卡死留余量。
         let deadline = Date().addingTimeInterval(8)
         while process.isRunning && Date() < deadline {
             usleep(50_000)
@@ -153,7 +159,10 @@ private final class TrafficModel: ObservableObject {
         if process.isRunning {
             terminateProcessTree(process.processIdentifier)
         }
+        // 进程被杀后写端才关闭，读线程随即返回；再等 2 秒兜底，拿不到就当空样本。
+        _ = group.wait(timeout: .now() + 2)
         process.waitUntilExit()
+        let data = box.snapshot().out
 
         var baselineSeen = Set<Int32>()
         var deltas: [(pid: Int32, bytesIn: UInt64, bytesOut: UInt64)] = []
@@ -188,8 +197,22 @@ private final class TrafficModel: ObservableObject {
         } catch {
             return []
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        // 同 sampleNettop：读必须在后台跑，否则 ps 卡住时这个循环也一起卡死。
+        let box = OutputBox()
+        let group = DispatchGroup()
+        DispatchQueue.global(qos: .utility).async(group: group) {
+            box.setOut(pipe.fileHandleForReading.readDataToEndOfFile())
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while process.isRunning && Date() < deadline {
+            usleep(50_000)
+        }
+        if process.isRunning {
+            terminateProcessTree(process.processIdentifier)
+        }
+        _ = group.wait(timeout: .now() + 2)
         process.waitUntilExit()
+        let data = box.snapshot().out
 
         var processes: [(pid: Int32, ppid: Int32, command: String)] = []
         for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
@@ -1374,32 +1397,49 @@ private func processTreeSnapshot(of root: pid_t) -> [pid_t: String] {
     return snapshot
 }
 
-private func childPIDs(of parent: pid_t) -> [pid_t] {
+/// 跑一个短命令并带读取上限。childPIDs / processStartTime 会在
+/// terminateProcessTree 里被调用，如果这里自己再无限等，超时收尾本身就会卡住。
+/// 所以只用最朴素的 kill 收尾，不递归调用 terminateProcessTree。
+private func runAndCapture(
+    path: String,
+    arguments: [String],
+    timeout: TimeInterval = 3
+) -> String {
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-    process.arguments = ["-P", String(parent)]
+    process.executableURL = URL(fileURLWithPath: path)
+    process.arguments = arguments
     let pipe = Pipe()
     process.standardOutput = pipe
     process.standardError = Pipe()
-    guard (try? process.run()) != nil else { return [] }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    guard (try? process.run()) != nil else { return "" }
+    let box = OutputBox()
+    let group = DispatchGroup()
+    DispatchQueue.global(qos: .utility).async(group: group) {
+        box.setOut(pipe.fileHandleForReading.readDataToEndOfFile())
+    }
+    let deadline = Date().addingTimeInterval(timeout)
+    while process.isRunning && Date() < deadline {
+        usleep(20_000)
+    }
+    if process.isRunning {
+        kill(process.processIdentifier, SIGTERM)
+        usleep(200_000)
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+    }
+    _ = group.wait(timeout: .now() + 1)
     process.waitUntilExit()
-    return String(decoding: data, as: UTF8.self)
+    return String(decoding: box.snapshot().out, as: UTF8.self)
+}
+
+private func childPIDs(of parent: pid_t) -> [pid_t] {
+    runAndCapture(path: "/usr/bin/pgrep", arguments: ["-P", String(parent)])
         .split(whereSeparator: { $0.isNewline })
         .compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
 }
 
 private func processStartTime(of pid: pid_t) -> String {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/bin/ps")
-    process.arguments = ["-o", "lstart=", "-p", String(pid)]
-    let pipe = Pipe()
-    process.standardOutput = pipe
-    process.standardError = Pipe()
-    guard (try? process.run()) != nil else { return "" }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    runAndCapture(path: "/bin/ps", arguments: ["-o", "lstart=", "-p", String(pid)])
+        .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
 /// 收尾一棵进程树：先快照子孙，TERM 根进程，宽限期后按「pid + 启动时间」双条件清理残留。
