@@ -69,14 +69,25 @@ fi
 [[ -n "$MONITOR_PROXY" ]] || MONITOR_PROXY="http://127.0.0.1:10909"
 
 print -r -- "$(date '+%F %T') 打开监控界面 proxy=$MONITOR_PROXY" > "$LOG"
+# 锁只用来避免同时开出两个窗口。以前是纯 mkdir 锁：进程被强杀或
+# 上一次 open 卡住时锁目录会残留，之后每次双击都静默 exit 0——
+# 用户看到的现象就是「点了没反应」。所以锁里写 PID，发现持有者已死就接管。
 if ! mkdir "$MONITOR_LOCK" 2>/dev/null; then
-  exit 0
+  lock_pid=$(cat "$MONITOR_LOCK/pid" 2>/dev/null || true)
+  if [[ -n "$lock_pid" ]] && kill -0 "$lock_pid" 2>/dev/null; then
+    exit 0
+  fi
+  rm -rf "$MONITOR_LOCK" 2>/dev/null || true
+  if ! mkdir "$MONITOR_LOCK" 2>/dev/null; then
+    exit 0
+  fi
 fi
-trap 'rmdir "$MONITOR_LOCK" 2>/dev/null || true' EXIT
+print -r -- "$$" > "$MONITOR_LOCK/pid" 2>/dev/null || true
+trap 'rm -rf "$MONITOR_LOCK" 2>/dev/null || true' EXIT
 if ! open -n "$UI_APP" --args --monitor --proxy "$MONITOR_PROXY" --interval 2 --auto-launch >/dev/null 2>&1; then
   show_error "未能打开 G Proxy 监控卡片，请检查 GProxyMonitor.app 是否完整。"
   exit 1
 fi
-rmdir "$MONITOR_LOCK" 2>/dev/null || true
+rm -rf "$MONITOR_LOCK" 2>/dev/null || true
 trap - EXIT
 exit 0
