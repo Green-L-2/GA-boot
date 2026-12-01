@@ -5,9 +5,18 @@
 #       代理端口的死活不再影响任何其它应用的登录和网络。
 #
 # 用法：
-#   zsh antigravity_proxy_on.sh                    # 自动读取系统代理当前端口并启动
-#   zsh antigravity_proxy_on.sh 10909              # 手动指定端口（系统代理关闭时）
-#   zsh antigravity_proxy_on.sh 10909 --restart    # Antigravity 已在运行时，先退出再带代理重启
+#   zsh antigravity_proxy_on.sh                       # 读系统代理端口并启动
+#   zsh antigravity_proxy_on.sh 10909                 # 手动指定端口（系统代理关闭时）
+#   zsh antigravity_proxy_on.sh 10909 --restart       # 已在运行则先退出再带代理重启
+#   zsh antigravity_proxy_on.sh 10909 --json          # 输出一行 JSON，供 GUI 调用
+#   zsh antigravity_proxy_on.sh 10909 --json --selfcheck-wait=0
+#   zsh antigravity_proxy_on.sh 10909 --json --dry-run # 只校验端口，不启动
+#
+# --json 模式：不打印人读文本，所有提示进 JSON 的 messages 数组；自检等待
+#   默认 0 秒（GUI 不能被阻塞），文本模式仍为 10 秒。
+# --dry-run：走到「校验端口」为止，不退出已有实例、不启动 Antigravity。
+#
+# 退出码：0 成功；1 失败（参数错 / 端口不可用 / 已在运行 / 启动失败）
 #
 # 注意：
 #   1. 变量只在"启动瞬间"注入 → 今后必须始终用本脚本启动 Antigravity；
@@ -22,33 +31,98 @@ LS_PATTERN='Antigravity.app/Contents/Resources/bin/language_server'
 
 PORT=""
 RESTART=0
+JSON=0
+DRY_RUN=0
+SELFCHECK_WAIT=""
 for arg in "$@"; do
   case "$arg" in
-    --restart) RESTART=1 ;;
-    *[!0-9]*)  echo "参数错误：端口必须是数字。"; exit 1 ;;
-    *)         PORT="$arg" ;;
+    --restart)          RESTART=1 ;;
+    --json)             JSON=1 ;;
+    --dry-run)          DRY_RUN=1 ;;
+    --selfcheck-wait=*) SELFCHECK_WAIT="${arg#*=}" ;;
+    *[!0-9]*)           print -u2 -- "参数错误：端口必须是数字。"; exit 1 ;;
+    *)                  PORT="$arg" ;;
   esac
 done
 
-echo "========== Antigravity 代理启动（单应用作用域） =========="
+typeset -a MSGS
+STAGE="init"
+STATUS="error"
+PORT_SOURCE=""
+LEGACY_CLEANED=0
+SELF_RAN=0; SELF_PID=""; SELF_VIA=0; SELF_DIRECT=0; SELF_PASS=0
+
+log() {
+  if (( JSON == 1 )); then MSGS+=("$1"); else print -r -- "$1"; fi
+}
+
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\t'/\\t}"
+  print -rn -- "$s"
+}
+
+# 空值输出 JSON null（不加引号），有值原样输出
+jnum() {
+  if [ -z "$1" ]; then print -rn -- "null"; else print -rn -- "$1"; fi
+}
+
+emit_json() {   # status stage message
+  # 注意：status/stage 是 zsh 的特殊只读参数，必须换名
+  local jstatus="$1" jstage="$2" jmessage="$3" first=1 m
+  (( JSON == 1 )) || return 0
+  print -rn -- "{\"status\":\"$(json_escape "$jstatus")\""
+  print -rn -- ",\"stage\":\"$(json_escape "$jstage")\""
+  print -rn -- ",\"message\":\"$(json_escape "$jmessage")\""
+  print -rn -- ",\"port\":$(jnum "$PORT")"
+  print -rn -- ",\"port_source\":\"$(json_escape "$PORT_SOURCE")\""
+  print -rn -- ",\"proxy\":\"$(json_escape "${PROXY_URL:-}")\""
+  print -rn -- ",\"restarted\":$( (( RESTART == 1 )) && print true || print false )"
+  print -rn -- ",\"legacy_cleaned\":$( (( LEGACY_CLEANED == 1 )) && print true || print false )"
+  print -rn -- ",\"selfcheck\":{\"ran\":$( (( SELF_RAN == 1 )) && print true || print false )"
+  print -rn -- ",\"language_server_pid\":$(jnum "$SELF_PID")"
+  print -rn -- ",\"connections_via_proxy\":$SELF_VIA"
+  print -rn -- ",\"connections_direct\":$SELF_DIRECT"
+  print -rn -- ",\"pass\":$( (( SELF_PASS == 1 )) && print true || print false )}"
+  print -rn -- ",\"messages\":["
+  for m in "${MSGS[@]}"; do
+    (( first == 1 )) || print -rn -- ","
+    first=0
+    print -rn -- "\"$(json_escape "$m")\""
+  done
+  print -rn -- "]"
+  print -r -- "}"
+}
+
+fail() {  # stage message
+  STAGE="$1"
+  local msg="$2"
+  log "$msg"
+  emit_json error "$1" "$msg"
+  exit 1
+}
+
+log "========== Antigravity 代理启动（单应用作用域） =========="
 
 # 1. 迁移清理：清掉旧版 launchctl 方案可能遗留的全局代理变量
-LEGACY=0
 for k in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY no_proxy; do
   if [ -n "$(launchctl getenv "$k" 2>/dev/null)" ]; then
     launchctl unsetenv "$k"
-    echo "已清理历史遗留全局变量: $k"
-    LEGACY=1
+    log "已清理历史遗留全局变量: $k"
+    LEGACY_CLEANED=1
   fi
 done
-[ "$LEGACY" = "1" ] && echo ""
+(( LEGACY_CLEANED == 1 )) && log ""
 
 # 2. 确定端口：优先手动指定，否则读系统代理
 PROXY_SCHEME="http"
 if [ -n "$PORT" ]; then
-  echo "端口来源：手动指定 ($PORT)"
+  PORT_SOURCE="manual"
+  log "端口来源：手动指定 ($PORT)"
 else
-  # 精确匹配键名：HTTPPort / SOCKSPort 前缀相同，用 /HTTPPort/ 会把两者都匹配到
   proxy_raw=$(scutil --proxy 2>/dev/null || true)
   pv() { print -r -- "$proxy_raw" | awk -v k="$1" '$1==k {print $3; exit}'; }
 
@@ -57,20 +131,20 @@ else
 
   # 先认 HTTP/HTTPS 代理，没有再认 SOCKS（只开 SOCKS 的客户端以前会被误判为「未开启」）
   if [ "$http_enable" = "1" ] && [ -n "$http_port" ]; then
-    PORT="$http_port"
-    echo "端口来源：系统代理 HTTP ($PORT)"
+    PORT="$http_port"; PORT_SOURCE="system_proxy_http"
+    log "端口来源：系统代理 HTTP ($PORT)"
   elif [ "$socks_enable" = "1" ] && [ -n "$socks_port" ]; then
-    PORT="$socks_port"
-    PROXY_SCHEME="socks5"
-    echo "端口来源：系统代理 SOCKS ($PORT)"
-    echo "注意：仅有 SOCKS 代理时，注入的 HTTP_PROXY/HTTPS_PROXY 指向 socks5 端口。"
-    echo "      Go 程序（language_server）会把 socks5:// 当普通 HTTP 代理发 CONNECT，"
-    echo "      多数客户端在该端口同时支持 CONNECT，通常可用；若失败请在客户端开启 HTTP 代理。"
+    PORT="$socks_port"; PROXY_SCHEME="socks5"; PORT_SOURCE="system_proxy_socks"
+    log "端口来源：系统代理 SOCKS ($PORT)"
+    log "注意：仅有 SOCKS 代理时，注入的 HTTP_PROXY/HTTPS_PROXY 指向 socks5 端口。"
+    log "      Go 程序（language_server）会把 socks5:// 当普通 HTTP 代理发 CONNECT，"
+    log "      多数客户端在该端口同时支持 CONNECT，通常可用；若失败请在客户端开启 HTTP 代理。"
   else
-    echo "系统代理当前未开启（HTTPEnable=${http_enable:-空} HTTPPort=${http_port:-空} SOCKSEnable=${socks_enable:-空} SOCKSPort=${socks_port:-空}）。"
-    echo "请先在代理客户端里开启系统代理，或手动指定端口："
-    echo "  zsh $0 <端口>      例如：zsh $0 10909"
-    exit 1
+    log "系统代理当前未开启（HTTPEnable=${http_enable:-空} HTTPPort=${http_port:-空} SOCKSEnable=${socks_enable:-空} SOCKSPort=${socks_port:-空}）。"
+    log "请先在代理客户端里开启系统代理，或手动指定端口："
+    log "  zsh $0 <端口>      例如：zsh $0 10909"
+    PORT=""
+    fail "no_system_proxy" "系统代理未开启，且没有手动指定端口"
   fi
 fi
 
@@ -78,27 +152,33 @@ fi
 code=$(curl -x "$PROXY_SCHEME://127.0.0.1:$PORT" -s -o /dev/null -w '%{http_code}' --max-time 8 https://oauth2.googleapis.com/ 2>/dev/null)
 curl_rc=$?
 if [ "$curl_rc" -ne 0 ] || [ -z "$code" ] || [ "$code" = "000" ]; then
-  echo "错误：端口 $PORT 无响应。请确认代理客户端正在运行、端口正确。"
-  exit 1
+  PROXY_URL="$PROXY_SCHEME://127.0.0.1:$PORT"
+  fail "verify_failed" "端口 $PORT 无响应（curl rc=$curl_rc）。请确认代理客户端正在运行、端口正确"
 fi
-echo "端口验证：可用 (HTTP $code)"
+log "端口验证：可用 (HTTP $code)"
+
+PROXY_URL="$PROXY_SCHEME://127.0.0.1:$PORT"
+
+if (( DRY_RUN == 1 )); then
+  log "预检模式：端口可用，不启动 Antigravity"
+  emit_json ok dry_run "端口 $PORT 可用（预检未启动）"
+  exit 0
+fi
 
 # 4. 已在运行的处理：open 对已运行实例只激活、不注入变量
 if pgrep -f "$MAIN_PATTERN" >/dev/null 2>&1; then
   if [ "$RESTART" = "1" ]; then
-    echo "Antigravity 正在运行，先退出..."
+    log "Antigravity 正在运行，先退出..."
     osascript -e 'tell application "Antigravity" to quit' 2>/dev/null
     sleep 3
     pkill -9 -f "$MAIN_PATTERN" 2>/dev/null
     pkill -9 -f "$LS_PATTERN" 2>/dev/null
     sleep 2
   else
-    echo "错误：Antigravity 已在运行（当前实例没有代理变量）。"
-    echo "  带代理重启：zsh $0 $PORT --restart"
-    exit 1
+    fail "already_running" "Antigravity 已在运行（当前实例没有代理变量），需要带 --restart 才会重启并注入"
   fi
 elif pgrep -f "$LS_PATTERN" >/dev/null 2>&1; then
-  echo "发现残留 language_server，正在清理旧进程..."
+  log "发现残留 language_server，正在清理旧进程..."
   pkill -9 -f "$LS_PATTERN" 2>/dev/null
   sleep 1
 fi
@@ -112,28 +192,40 @@ if ! open --env HTTP_PROXY="$proxy" \
      --env NO_PROXY="localhost,127.0.0.1,::1" \
      --env no_proxy="localhost,127.0.0.1,::1" \
      -a Antigravity; then
-  echo "错误：无法启动 Antigravity，请检查应用是否已安装。"
-  exit 1
+  fail "open_failed" "无法启动 Antigravity，请检查应用是否已安装"
 fi
-echo "已启动 Antigravity（代理 $proxy，仅本应用生效）"
+log "已启动 Antigravity（代理 $proxy，仅本应用生效）"
 
 # 6. 自检：language_server 应连代理端口，且无外部直连
-echo "等待约 10 秒后自检..."
-sleep 10
+if [ -z "$SELFCHECK_WAIT" ]; then
+  if (( JSON == 1 )); then SELFCHECK_WAIT=0; else SELFCHECK_WAIT=10; fi
+fi
+if (( SELFCHECK_WAIT > 0 )); then
+  log "等待约 $SELFCHECK_WAIT 秒后自检..."
+  sleep "$SELFCHECK_WAIT"
+fi
+
 ls_pid=$(pgrep -f "$LS_PATTERN --standalone" | head -1)
 if [ -n "$ls_pid" ]; then
+  SELF_RAN=1
+  SELF_PID="$ls_pid"
   via_proxy=$(lsof -nP -a -p "$ls_pid" -iTCP:$PORT 2>/dev/null | grep -c ESTABLISHED)
   direct=$(lsof -nP -a -p "$ls_pid" -iTCP 2>/dev/null | grep -v 127.0.0.1 | grep -c ESTABLISHED)
-  echo "language_server PID: $ls_pid"
-  echo "到代理 $PORT 的连接数: $via_proxy"
-  echo "外部直连数（应为 0）: $direct"
-  if [ "$via_proxy" -gt 0 ] && [ "$direct" -eq 0 ]; then
-    echo "自检：PASS —— 代理注入生效"
+  SELF_VIA=${via_proxy:-0}; SELF_DIRECT=${direct:-0}
+  log "language_server PID: $ls_pid"
+  log "到代理 $PORT 的连接数: $SELF_VIA"
+  log "外部直连数（应为 0）: $SELF_DIRECT"
+  if (( SELF_VIA > 0 && SELF_DIRECT == 0 )); then
+    SELF_PASS=1
+    log "自检：PASS —— 代理注入生效"
   else
-    echo "自检：FAIL —— 代理注入疑似未生效，请把以上输出发给排查"
+    log "自检：FAIL —— 代理注入疑似未生效，请把以上输出发给排查"
   fi
 else
-  echo "警告：language_server 未启动（可能仍在初始化，稍后可手动复查）"
+  log "警告：language_server 未启动（可能仍在初始化，稍后可手动复查）"
 fi
-echo "提醒：今后请始终通过本脚本启动 Antigravity；Dock 直接点开 = 无代理直连。"
-echo "=========================================================="
+log "提醒：今后请始终通过本脚本启动 Antigravity；Dock 直接点开 = 无代理直连。"
+log "=========================================================="
+
+emit_json ok launched "已用代理 $proxy 启动 Antigravity"
+exit 0

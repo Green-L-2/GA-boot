@@ -4,7 +4,7 @@ set -u
 # 脚本自定位：BASE 默认取本脚本所在目录，可用 GPROXY_HOME 覆盖。
 # 目录可整体移动（含打包进 .app 的 Resources/scripts），无需改脚本。
 BASE="${GPROXY_HOME:-${0:A:h}}"
-ON="$BASE/antigravity_proxy_on.sh"
+PORT_SH="$BASE/gproxy_port.sh"
 # 监控 App 查找顺序：显式环境变量 → 同级目录 → 上层目录（.app/Contents/Resources 形态）
 if [ -n "${GPROXY_MONITOR_APP:-}" ]; then
   UI_APP="$GPROXY_MONITOR_APP"
@@ -23,47 +23,60 @@ show_error() {
   [[ -x "$UI_BIN" ]] && "$UI_BIN" --error --message "$1" >/dev/null 2>&1 || true
 }
 
-# 读系统代理：先认 HTTP，再认 SOCKS（只开 SOCKS 的客户端也要能取到端口）。
-# 精确匹配键名，避免 HTTPPort 与 SOCKSPort 互相误匹配。
-proxy_raw=$(scutil --proxy 2>/dev/null || true)
-pv() { print -r -- "$proxy_raw" | awk -v k="$1" '$1==k {print $3; exit}' }
-HTTP_EN=$(pv HTTPEnable); HTTP_PT=$(pv HTTPPort)
-SOCKS_EN=$(pv SOCKSEnable); SOCKS_PT=$(pv SOCKSPort)
-if [ "$HTTP_EN" = "1" ] && [ -n "$HTTP_PT" ]; then
-  MONITOR_PROXY="http://127.0.0.1:$HTTP_PT"
-elif [ "$SOCKS_EN" = "1" ] && [ -n "$SOCKS_PT" ]; then
-  MONITOR_PROXY="socks5h://127.0.0.1:$SOCKS_PT"
-else
-  MONITOR_PROXY="http://127.0.0.1:10909"
+# 界面优先：所有「检测 → 注入 → 启动 → 重试」都收敛到 GProxyUI 里，
+# 这个脚本只负责把窗口拉起来，然后让它自己决定要不要自动启动。
+# 理由：代理没开时 shell 的唯一出路是弹错误框并 exit，用户开完代理
+# 回来没有任何可点的东西，只能退掉重开——这正是要修的行为。
+if pgrep -f '[G]ProxyUI --monitor' >/dev/null 2>&1; then
+  # 已经在跑：不重复开窗，交给菜单栏操作即可。
+  exit 0
 fi
 
-if ! pgrep -f '[G]ProxyUI --monitor' >/dev/null 2>&1; then
-  if mkdir "$MONITOR_LOCK" 2>/dev/null; then
-    trap 'rmdir "$MONITOR_LOCK" 2>/dev/null || true' EXIT
-    if ! pgrep -f '[G]ProxyUI --monitor' >/dev/null 2>&1; then
-      if [[ ! -x "$UI_BIN" ]]; then
-        show_error "G Proxy 界面组件缺失，请运行 build_gproxy_ui.sh 重新构建；Antigravity 仍将继续启动。"
-      elif ! open -n "$UI_APP" --args --monitor --proxy "$MONITOR_PROXY" --interval 2 >/dev/null 2>&1; then
-        show_error "未能打开 G Proxy 监控卡片；Antigravity 仍将继续启动。"
-      fi
-    fi
-    rmdir "$MONITOR_LOCK" 2>/dev/null || true
-    trap - EXIT
+if [[ ! -x "$UI_BIN" ]]; then
+  show_error "G Proxy 界面组件缺失，请运行 build_gproxy_ui.sh 重新构建。"
+  exit 1
+fi
+
+# 初始端口只用于界面首屏显示，真正的端口在点击/自动启动时由
+# gproxy_port.sh 现场判定，所以这里取不到也不影响后续。
+json_proxy() {
+  local raw="$1" value
+  if command -v jq >/dev/null 2>&1; then
+    value=$(print -r -- "$raw" | jq -r '.proxy // ""' 2>/dev/null)
+  else
+    value=$(print -r -- "$raw" | sed -n 's/.*"proxy":\([^,}]*\).*/\1/p' | tr -d '"')
+  fi
+  [[ "$value" = "null" ]] && value=""
+  print -r -- "$value"
+}
+
+MONITOR_PROXY=""
+if [[ -x "$PORT_SH" ]]; then
+  MONITOR_PROXY=$(json_proxy "$(zsh "$PORT_SH" --quick 2>/dev/null)")
+fi
+if [[ -z "$MONITOR_PROXY" ]]; then
+  proxy_raw=$(scutil --proxy 2>/dev/null || true)
+  pv() { print -r -- "$proxy_raw" | awk -v k="$1" '$1==k {print $3; exit}' }
+  HTTP_EN=$(pv HTTPEnable); HTTP_PT=$(pv HTTPPort)
+  SOCKS_EN=$(pv SOCKSEnable); SOCKS_PT=$(pv SOCKSPort)
+  if [ "$HTTP_EN" = "1" ] && [ -n "$HTTP_PT" ]; then
+    MONITOR_PROXY="http://127.0.0.1:$HTTP_PT"
+  elif [ "$SOCKS_EN" = "1" ] && [ -n "$SOCKS_PT" ]; then
+    MONITOR_PROXY="socks5h://127.0.0.1:$SOCKS_PT"
   fi
 fi
+# 仍然取不到就交给界面自己检测，别塞一个写死的 10909 让它显示错的端口。
+[[ -n "$MONITOR_PROXY" ]] || MONITOR_PROXY="http://127.0.0.1:10909"
 
-ARGS=()
-if pgrep -f 'Antigravity.app/Contents/MacOS/Antigravity' >/dev/null 2>&1; then
-  btn=$("$UI_BIN" --confirm-restart 2>/dev/null) || exit 0
-  [ "$btn" = "restart" ] || exit 0
-  ARGS+=(--restart)
+print -r -- "$(date '+%F %T') 打开监控界面 proxy=$MONITOR_PROXY" > "$LOG"
+if ! mkdir "$MONITOR_LOCK" 2>/dev/null; then
+  exit 0
 fi
-
-OUT=$(zsh "$ON" "${ARGS[@]}" 2>&1)
-RC=$?
-print -r -- "$OUT" > "$LOG"
-
-if [ "$RC" -ne 0 ]; then
-  show_error "$OUT"
+trap 'rmdir "$MONITOR_LOCK" 2>/dev/null || true' EXIT
+if ! open -n "$UI_APP" --args --monitor --proxy "$MONITOR_PROXY" --interval 2 --auto-launch >/dev/null 2>&1; then
+  show_error "未能打开 G Proxy 监控卡片，请检查 GProxyMonitor.app 是否完整。"
+  exit 1
 fi
+rmdir "$MONITOR_LOCK" 2>/dev/null || true
+trap - EXIT
 exit 0

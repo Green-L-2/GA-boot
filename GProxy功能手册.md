@@ -36,10 +36,11 @@ G Proxy 只读取系统代理端口，不负责开启或关闭代理服务，也
 启动后会发生：
 
 1. 打开 G Proxy 原生监控窗口。
-2. 读取 macOS 当前 HTTP 代理端口，默认使用 `127.0.0.1`。
-3. 检查代理端口是否可用。
-4. 通过 `open --env` 将代理变量注入 Antigravity 进程树。
-5. 启动 Antigravity，并继续在后台完成启动自检。
+2. 窗口自己去找当前可用的代理端口（HTTP 系统代理 → SOCKS 系统代理 → 上次可用端口 → 常见端口扫描，每个候选都实际连一次 `oauth2.googleapis.com` 验一遍）。
+3. 端口确认可用后，通过 `open --env` 将代理变量注入 Antigravity 进程树。
+4. 启动 Antigravity，并在后台完成启动自检。
+
+代理没开时窗口照常打开，按钮下方会写清原因；开好代理后直接点「启动 Antigravity」重试即可，不用退出窗口重来。
 
 代理变量只进入 Antigravity 及其子进程，不写入全局环境变量，因此不会主动改变其他应用的网络环境。
 
@@ -70,17 +71,16 @@ G Proxy 只读取系统代理端口，不负责开启或关闭代理服务，也
 
 G Proxy 会自动完成以下工作：
 
-- 从 `scutil --proxy` 读取当前系统 HTTP 代理端口。
-- 使用本地代理地址 `http://127.0.0.1:<端口>`。
-- 通过访问 Google OAuth 域名检查端口是否可用；HTTP 404 视为域名可达，属于正常结果。
+- 用 `gproxy_port.sh` 找当前可用的代理端口，优先级：手动指定 → 系统 HTTP 代理 → 系统 SOCKS 代理 → 上次验证通过的端口 → 常见端口并行扫描。
+- 每个候选端口都会实际连一次 Google OAuth 域名才算「可用」；HTTP 404 视为域名可达，属于正常结果。仅凭「端口在监听」不足以判定它是代理。
 - 使用 `open --env` 启动 Antigravity，只给目标应用注入代理变量。
-- 检查 `language_server` 是否启动，并统计其到代理端口的连接和外部直连情况，结果写入启动日志。
+- 检查 `language_server` 是否启动，并统计其到代理端口的连接和外部直连情况。
 
-如果系统代理未开启或端口无响应，会显示「启动没有完成」品牌弹窗，并给出对应原因。
+找不到可用端口时，监控窗口不会退出，也不弹死框：按钮下方写明是「系统代理未开启」「端口连不通」还是「没找到端口」，并保留重试入口。
 
 ### 5.2 已运行时的重启确认
 
-如果 Antigravity 已经在运行，双击入口不会直接覆盖当前实例，而是先显示确认弹窗：
+如果 Antigravity 已经在运行，从窗口里点「启动 Antigravity」不会直接覆盖当前实例，而是先显示确认弹窗：
 
 - 「重启」：结束当前实例，再以代理模式重新打开。
 - 「取消」：不重启，也不启动新的 Antigravity 实例。
@@ -201,7 +201,7 @@ Google API 已可达，但公共出口信息端点暂时没有返回有效 IP。
 
 ### 想重新打开监控窗口
 
-如果 Antigravity 正在运行，双击入口会先询问是否重启。若只想重新打开监控，可使用本机维护命令直接启动 `GProxyMonitor.app`。
+若窗口已经关掉，重新双击桌面入口即可。已经在运行时双击入口不会重复开窗。
 
 ## 8. 维护与排查
 
@@ -210,6 +210,7 @@ Google API 已可达，但公共出口信息端点暂时没有返回有效 IP。
 ```
 GProxyUI.swift                 监控窗口的全部源码（SwiftUI / AppKit）
 antigravity_proxy_launch.sh    桌面入口实际执行的编排脚本
+gproxy_port.sh                 找当前可用代理端口（输出 JSON）
 antigravity_proxy_on.sh        读取端口、注入代理、启动 Antigravity
 antigravity_proxy_off.sh       退出 Antigravity 并清理旧版遗留变量
 gproxy_doctor.sh               环境诊断（只读，输出 JSON）
@@ -254,15 +255,27 @@ tail -n 80 /tmp/antigravity_proxy_launch.log
 
 ```zsh
 cd <项目目录>
-zsh antigravity_proxy_on.sh 10909          # 手动指定端口
+zsh gproxy_port.sh --pretty                 # 先看当前能自动找到哪个端口
+zsh antigravity_proxy_on.sh                 # 让脚本自己定端口
+zsh antigravity_proxy_on.sh 10909           # 手动指定端口
 zsh antigravity_proxy_on.sh 10909 --restart # 已在运行时先退出再带代理重启
 ```
+
+`gproxy_port.sh` 退出码：`0` 找到可用端口、`3` 没找到、`2` 参数错。它只做端口查找与验证，不改任何系统设置。
 
 ### 只打开监控窗口
 
 ```zsh
 open -n <项目目录>/GProxyMonitor.app \
-  --args --monitor --proxy http://127.0.0.1:10909 --interval 2
+  --args --monitor --proxy http://127.0.0.1:10909 --interval 2 --auto-launch
+```
+
+`--proxy` 只是首屏占位，窗口启动后会用 `gproxy_port.sh` 重新判定真实端口。`--auto-launch` 表示窗口出现后自动尝试启动一次；省掉它则等你在窗口里点按钮。
+
+```zsh
+# 不开界面，直接验两条链路
+<项目目录>/GProxyMonitor.app/Contents/MacOS/GProxyUI --detect-port --pretty
+<项目目录>/GProxyMonitor.app/Contents/MacOS/GProxyUI --launch
 ```
 
 ### 重新构建
@@ -283,6 +296,10 @@ cd <项目目录>
 | `GPROXY_HOME` | 覆盖脚本查找的根目录 | 脚本所在目录 |
 | `GPROXY_MONITOR_APP` | 指定 GProxyMonitor.app 路径 | 与脚本同级或上一级 |
 | `GPROXY_ANTIGRAVITY_APP` | 指定 Antigravity 安装路径（流量进程识别用） | `/Applications/Antigravity.app` |
+| `GPROXY_PORT` | 覆盖 `gproxy_port.sh` 的查找路径 | 与监控 App 同级或打包内 |
+| `GPROXY_ON` | 覆盖 `antigravity_proxy_on.sh` 的查找路径 | 同上 |
+| `GPROXY_DOCTOR` | 覆盖 `gproxy_doctor.sh` 的查找路径 | 同上 |
+| `GPROXY_AUTO_LAUNCH` | 设为 `1` 时窗口出现后自动启动一次 | 未设置 |
 | `ARCH` | 构建目标架构 | `arm64` |
 | `MACOS_MIN` | 构建的最低系统版本 | `13.0` |
 | `ANTIGRAVITY_PROXY_LOG` | 启动日志路径 | `/tmp/antigravity_proxy_launch.log` |

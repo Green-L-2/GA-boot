@@ -1,0 +1,248 @@
+#!/bin/zsh
+# gproxy_port.sh — 解析「当前可用的本地代理端口」，输出 JSON
+#
+# 为什么单独一个脚本：端口原先在两处各自取值（监控窗启动瞬间的 scutil 值 +
+# 注入时再读一次），两边可能不一致。这里做成唯一实现，两边都调它。
+#
+# 用法：
+#   ./gproxy_port.sh                 完整解析（校验 + 兜底扫描），输出 JSON
+#   ./gproxy_port.sh --quick         只读系统代理/缓存，不发网络请求
+#   ./gproxy_port.sh --port 10910    指定端口，只校验这一个
+#   ./gproxy_port.sh --timeout 2     单个探测超时（秒，默认 3）
+#   ./gproxy_port.sh --pretty        JSON 缩进
+#   ./gproxy_port.sh --human         人类可读一行
+#
+# 解析顺序（先命中先用）：
+#   manual > 系统代理 HTTP > 系统代理 SOCKS > 上次校验通过的缓存 > 并行扫描候选
+# 「校验」= 拿该端口当代理访问 VERIFY_URL，curl rc=0 且 HTTP 码非 000。
+#
+# 退出码：0 找到可用端口；3 没找到；2 参数错误。
+# --quick 不校验，端口可能已失效，只适合 UI 做「值有没有变化」的轮询。
+
+set -u
+zmodload zsh/datetime 2>/dev/null || true
+
+SCRIPT_PATH="${0:A}"
+CACHE_DIR="${GPROXY_STATE_DIR:-$HOME/Library/Application Support/GProxy}"
+CACHE="$CACHE_DIR/last_port.json"
+VERIFY_URL="${GPROXY_PORT_VERIFY_URL:-https://oauth2.googleapis.com/}"
+TIMEOUT=3
+QUICK=0
+MANUAL=""
+PRETTY=0
+HUMAN=0
+
+# 常见本地代理端口，仅作兜底扫描。本机 loopback 常年几十个端口在监听，
+# 光看监听列表猜不出哪个是代理，必须真拿它当代理发一次请求才算数。
+DEFAULT_CANDIDATES=(7890 7891 7897 1080 1087 2080 4780 8080 8888 8889 9090 10809 10909 10910 12334 20171 33210 6152 6153)
+# GPROXY_PORT_CANDIDATES="1234 5678" 可整体替换候选表（自建客户端端口不常见时需要）
+if [[ -n "${GPROXY_PORT_CANDIDATES:-}" ]]; then
+  DEFAULT_CANDIDATES=(${=GPROXY_PORT_CANDIDATES})
+fi
+# GPROXY_SCUTIL_BIN 仅用于测试：把系统代理读取替换成固定输出
+SCUTIL="${GPROXY_SCUTIL_BIN:-scutil}"
+
+usage() { sed -n '2,22p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//' }
+
+while (( $# > 0 )); do
+  case "$1" in
+    --quick)   QUICK=1; shift ;;
+    --pretty)  PRETTY=1; shift ;;
+    --human)   HUMAN=1; shift ;;
+    --port)    [[ $# -ge 2 ]] || { print -u2 -- "--port 缺取值"; exit 2 }; MANUAL="$2"; shift 2 ;;
+    --timeout) [[ $# -ge 2 ]] || { print -u2 -- "--timeout 缺取值"; exit 2 }; TIMEOUT="$2"; shift 2 ;;
+    --verify-url) [[ $# -ge 2 ]] || { print -u2 -- "--verify-url 缺取值"; exit 2 }; VERIFY_URL="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) print -u2 -- "未知参数：$1（--help 查看用法）"; exit 2 ;;
+  esac
+done
+
+if ! [[ "$TIMEOUT" =~ '^[0-9]+$' ]] || (( TIMEOUT < 1 || TIMEOUT > 30 )); then
+  print -u2 -- "--timeout 必须是 1..30 的整数"; exit 2
+fi
+if [[ -n "$MANUAL" ]] && ! [[ "$MANUAL" =~ '^[0-9]+$' ]]; then
+  print -u2 -- "--port 必须是数字"; exit 2
+fi
+
+# ---------- JSON 工具 ----------
+json_str() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\t'/\\t}"
+  s="${s//$'\r'/\\r}"
+  print -rn -- "$s"
+}
+jstr()  { local v="$1"; if [[ -z "$v" ]]; then print -rn -- "null"; else print -rn -- "\"$(json_str "$v")\""; fi }
+jnum()  { local v="$1"; if [[ -z "$v" ]]; then print -rn -- "null"; else print -rn -- "$v"; fi }
+jbool() { if [[ "$1" == "1" ]]; then print -rn -- "true"; else print -rn -- "false"; fi }
+
+# ---------- 系统代理 ----------
+proxy_raw=$("$SCUTIL" --proxy 2>/dev/null || true)
+pgv() { print -r -- "$proxy_raw" | awk -v k="$1" '$1==k {print $3; exit}'; }
+http_enable=$(pgv HTTPEnable);   http_port=$(pgv HTTPPort)
+https_enable=$(pgv HTTPSEnable); https_port=$(pgv HTTPSPort)
+socks_enable=$(pgv SOCKSEnable); socks_port=$(pgv SOCKSPort)
+http_on=0;  [[ "$http_enable" == "1" && -n "$http_port" ]] && http_on=1
+socks_on=0; [[ "$socks_enable" == "1" && -n "$socks_port" ]] && socks_on=1
+sysproxy_on=0; (( http_on == 1 || socks_on == 1 )) && sysproxy_on=1
+
+# ---------- 缓存（上次校验通过的端口） ----------
+cache_port=""
+if [[ -f "$CACHE" ]]; then
+  cache_port=$(python3 -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    p=d.get("port")
+    print(p if isinstance(p,int) else "")
+except Exception:
+    pass' "$CACHE" 2>/dev/null || true)
+fi
+
+# ---------- 校验 ----------
+v_code=""; v_time=""
+verify_proxy() {
+  local scheme="$1" port="$2" out rc
+  out=$(curl -x "$scheme://127.0.0.1:$port" -s -o /dev/null -w '%{http_code} %{time_total}' \
+        --max-time "$TIMEOUT" "$VERIFY_URL" 2>/dev/null)
+  rc=$?
+  v_code="${out%% *}"
+  if [[ "$out" == *" "* ]]; then v_time="${out#* }"; else v_time=""; fi
+  [[ "$rc" -eq 0 && -n "$v_code" && "$v_code" != "000" ]]
+}
+
+found_port=""; found_scheme=""; found_source=""; found_verified=0
+found_code=""; found_time=""
+set_found() { found_port="$1"; found_scheme="$2"; found_source="$3"; found_verified="$4"
+              found_code="$v_code"; found_time="$v_time" }
+
+try_hint() {
+  local port="$1" src="$2"
+  [[ -n "$port" ]] || return 1
+  if verify_proxy http "$port"; then set_found "$port" http "$src" 1; return 0; fi
+  if verify_proxy socks5h "$port"; then set_found "$port" socks5h "$src" 1; return 0; fi
+  return 1
+}
+
+t_start=$EPOCHREALTIME
+scanned=0
+
+if [[ -n "$MANUAL" ]]; then
+  try_hint "$MANUAL" manual || true
+elif (( QUICK == 1 )); then
+  if (( http_on == 1 )); then
+    set_found "$http_port" http system_proxy 0
+  elif (( socks_on == 1 )); then
+    set_found "$socks_port" socks5h system_proxy 0
+  elif [[ -n "$cache_port" ]]; then
+    set_found "$cache_port" http cache 0
+  fi
+else
+  if (( http_on == 1 )); then try_hint "$http_port" system_proxy || true; fi
+  if [[ -z "$found_port" ]] && (( socks_on == 1 )); then try_hint "$socks_port" system_proxy || true; fi
+  if [[ -z "$found_port" && -n "$cache_port" ]]; then try_hint "$cache_port" cache || true; fi
+
+  if [[ -z "$found_port" ]]; then
+    typeset -A seen; typeset -a cands
+    add_cand() { [[ -n "$1" ]] || return 0; [[ -n "${seen[$1]:-}" ]] && return 0; seen[$1]=1; cands+=("$1") }
+    add_cand "$http_port"; add_cand "$socks_port"; add_cand "$cache_port"
+    for c in ${DEFAULT_CANDIDATES[@]}; do add_cand "$c"; done
+    scanned=${#cands[@]}
+    probe_one() {
+      local p="$1" out
+      out=$(curl -x "http://127.0.0.1:$p" -s -o /dev/null -w '%{http_code} %{time_total}' \
+            --max-time "$TIMEOUT" "$VERIFY_URL" 2>/dev/null)
+      print -r -- "$?|$out" >| "$tmpd/h_$p"
+    }
+    probe_socks() {
+      local p="$1" out
+      out=$(curl -x "socks5h://127.0.0.1:$p" -s -o /dev/null -w '%{http_code} %{time_total}' \
+            --max-time "$TIMEOUT" "$VERIFY_URL" 2>/dev/null)
+      print -r -- "$?|$out" >| "$tmpd/s_$p"
+    }
+    tmpd=$(mktemp -d "${TMPDIR:-/tmp}/gproxy_port.XXXXXX")
+    for p in ${cands[@]}; do probe_one "$p" & done
+    wait
+    typeset -a socks_retry
+    for p in ${cands[@]}; do
+      line=$(cat "$tmpd/h_$p" 2>/dev/null || true)
+      rc="${line%%|*}"; rest="${line#*|}"
+      code="${rest%% *}"
+      # 连接被拒（curl rc=7）= 该端口没在监听，不必再按 socks 试
+      if [[ "$rc" == "0" && -n "$code" && "$code" != "000" ]]; then
+        v_code="$code"; v_time=""
+        [[ "$rest" == *" "* ]] && v_time="${rest#* }"
+        set_found "$p" http scan 1
+        break
+      elif [[ "$rc" != "7" ]]; then
+        socks_retry+=("$p")
+      fi
+    done
+    if [[ -z "$found_port" ]] && (( ${#socks_retry[@]} > 0 )); then
+      for p in ${socks_retry[@]}; do probe_socks "$p" & done
+      wait
+      for p in ${socks_retry[@]}; do
+        line=$(cat "$tmpd/s_$p" 2>/dev/null || true)
+        rc="${line%%|*}"; rest="${line#*|}"
+        code="${rest%% *}"
+        if [[ "$rc" == "0" && -n "$code" && "$code" != "000" ]]; then
+          v_code="$code"; v_time=""
+          [[ "$rest" == *" "* ]] && v_time="${rest#* }"
+          set_found "$p" socks5h scan 1
+          break
+        fi
+      done
+    fi
+    rm -rf "$tmpd"
+  fi
+fi
+
+t_end=$EPOCHREALTIME
+elapsed=$(printf '%.2f' $(( t_end - t_start )))
+
+if [[ -n "$found_port" && "$found_verified" == "1" ]]; then
+  mkdir -p "$CACHE_DIR" 2>/dev/null || true
+  print -r -- "{\"port\":$found_port,\"scheme\":\"$found_scheme\",\"source\":\"$found_source\"}" >| "$CACHE" 2>/dev/null || true
+fi
+
+proxy_url=""
+[[ -n "$found_port" ]] && proxy_url="$found_scheme://127.0.0.1:$found_port"
+
+if (( HUMAN == 1 )); then
+  if [[ -n "$found_port" ]]; then
+    if [[ "$found_verified" == "1" ]]; then vs="通过"; else vs="未校验"; fi
+    print -r -- "端口 $found_port（$found_scheme，来源：$found_source，校验：$vs）"
+    exit 0
+  fi
+  print -r -- "未找到可用代理端口（系统代理未开启，候选端口全部不通）"
+  exit 3
+fi
+
+out="{\"schema\":1"
+out="$out,\"generated_at\":\"$(date +%Y-%m-%dT%H:%M:%S%z)\""
+out="$out,\"port\":$(jnum "$found_port")"
+out="$out,\"scheme\":$(jstr "$found_scheme")"
+out="$out,\"proxy\":$(jstr "$proxy_url")"
+out="$out,\"source\":$(jstr "$found_source")"
+out="$out,\"verified\":$(jbool "$found_verified")"
+out="$out,\"code\":$(jstr "$found_code")"
+out="$out,\"time_s\":$(jnum "$found_time")"
+out="$out,\"quick\":$(jbool $QUICK)"
+out="$out,\"timeout_s\":$TIMEOUT"
+out="$out,\"elapsed_s\":$(jnum "$elapsed")"
+out="$out,\"scanned\":$scanned"
+out="$out,\"system_proxy\":{\"http_enable\":$(jnum "$http_enable"),\"http_port\":$(jnum "$http_port")"
+out="$out,\"https_enable\":$(jnum "$https_enable"),\"https_port\":$(jnum "$https_port")"
+out="$out,\"socks_enable\":$(jnum "$socks_enable"),\"socks_port\":$(jnum "$socks_port")"
+out="$out,\"any_enabled\":$(jbool $sysproxy_on)}"
+out="$out,\"cached_port\":$(jnum "$cache_port")"
+out="$out}"
+
+if [ "$PRETTY" = "1" ]; then
+  print -r -- "$out" | python3 -m json.tool 2>/dev/null || print -r -- "$out"
+else
+  print -r -- "$out"
+fi
+
+[[ -n "$found_port" ]] && exit 0 || exit 3

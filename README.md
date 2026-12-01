@@ -8,11 +8,12 @@
 
 双击桌面上的「Antigravity 代理启动」后：
 
-1. 从 `scutil --proxy` 读取当前系统 HTTP 代理端口。
-2. 用该端口探测 `oauth2.googleapis.com`，确认代理链路真的通（HTTP 404 也算通，说明域名可达）。
-3. 通过 `open --env` 把代理变量**只注入 Antigravity 的进程树**，不写 `launchctl` 全局环境。
-4. 启动 Antigravity，同时弹出原生监控窗口。
-5. 约 10 秒后自检：`language_server` 应当连着代理端口，且没有对外直连。
+1. 弹出监控窗口，窗口自己去找当前可用的代理端口（`gproxy_port.sh`：先读系统代理的 HTTP/SOCKS，再查上次可用的缓存，最后并行扫描常见端口，每个候选都拿 `oauth2.googleapis.com` 真连一次才算数）。
+2. 端口确认可用后，通过 `open --env` 把代理变量**只注入 Antigravity 的进程树**，不写 `launchctl` 全局环境。
+3. 启动 Antigravity。
+4. 约 6 秒后自检：`language_server` 应当连着代理端口，且没有对外直连。
+
+**代理没开也能先把窗口打开**：检测不到端口时按钮下方会写清原因，开好代理后直接点「启动 Antigravity」重试，不必退掉重来。按钮在监控卡里，菜单栏 G 菜单里也有一项。
 
 监控窗口显示：出口 IP / 地区 / 运营商、探测成功率、平均延迟与延迟趋势、四个 Google API 域名的可达性，以及 Antigravity 进程树的流量（`nettop` 采样：累计消耗合计、下载/上传分项、实时速率）。
 
@@ -66,11 +67,12 @@ cd gproxy
 |---|---|
 | 日常启动 | 双击「Antigravity 代理启动」 |
 | Antigravity 已在运行 | 双击后会询问是否重启；选「重启」才会带上代理 |
-| 系统代理未开启 | 会弹出错误提示，先去开代理再重试 |
+| 系统代理未开启 | 窗口照常打开，按钮下方提示「没有检测到可用代理：系统代理未开启」，开好代理再点重试 |
 | 手动指定端口 | `zsh antigravity_proxy_on.sh 10909` |
 | 指定端口并强制重启 | `zsh antigravity_proxy_on.sh 10909 --restart` |
 | 关闭代理 | `zsh antigravity_proxy_off.sh`（等价于退出 Antigravity） |
 | 环境诊断 | 双击启动后点监控卡右上角的「诊断」按钮，或菜单栏 G →「环境诊断」 |
+| 代理没开就先打开了窗口 | 开好代理后点监控卡里的「启动 Antigravity」，或菜单栏 G →「启动 Antigravity」（⌘R） |
 
 ## 环境诊断
 
@@ -109,6 +111,9 @@ cd gproxy
 | `GPROXY_HOME` | 覆盖脚本查找的根目录 | 脚本所在目录 |
 | `GPROXY_MONITOR_APP` | 指定 `GProxyMonitor.app` 路径 | 与脚本同级或上一级 |
 | `GPROXY_ANTIGRAVITY_APP` | 指定 Antigravity 安装路径（流量识别用） | `/Applications/Antigravity.app` |
+| `GPROXY_PORT` | 覆盖 `gproxy_port.sh` 路径（监控卡找脚本用） | 与监控 App 同级或打包内 |
+| `GPROXY_ON` | 覆盖 `antigravity_proxy_on.sh` 路径 | 同上 |
+| `GPROXY_DOCTOR` | 覆盖 `gproxy_doctor.sh` 路径 | 同上 |
 | `ANTIGRAVITY_PROXY_LOG` | 启动日志路径 | `/tmp/antigravity_proxy_launch.log` |
 | `ARCH` | 构建目标架构 | `arm64` |
 | `MACOS_MIN` | 构建的最低系统版本 | `13.0` |
@@ -143,6 +148,7 @@ GProxyUI.swift                  监控窗口全部源码（SwiftUI / AppKit）
 antigravity_proxy_launch.sh     桌面入口实际执行的编排脚本
 antigravity_proxy_on.sh         读端口、注入代理、启动 Antigravity、自检
 antigravity_proxy_off.sh        退出 Antigravity，清理旧版遗留的全局变量
+gproxy_port.sh                  找当前可用的代理端口（输出 JSON），监控卡的端口来源
 gproxy_doctor.sh                环境诊断（只读，输出 JSON），诊断面板的唯一逻辑层
 gproxy_launcher.sh              .app 内的启动器（自定位）
 build_gproxy_ui.sh              编译 GProxyMonitor.app
@@ -162,7 +168,8 @@ make_app_icon.swift             图标绘制脚本
 - 环境诊断的「地区」一项是人工核对后记录，不是自动检测；「是否需要单独注入代理」在进程未运行时无法判定，会显示「无法判定」而不是猜一个结果。
 - 诊断面板里的代理判定依赖 `lsof` 观察 language_server 的实际连接；系统开了代理但客户端不跟随的情况只能靠这一项发现。
 - 监控窗口关闭（点叉号或菜单栏退出）即结束监控，累计流量与统计随之清零；最小化不会。
-- 仅支持 macOS，仅支持 HTTP/HTTPS 系统代理，不处理 SOCKS 或 PAC。
+- 仅支持 macOS。系统代理支持 HTTP/HTTPS 与 SOCKS；PAC 自动配置脚本不处理。
+- 端口自动检测依赖「拿候选端口当代理去连 oauth2.googleapis.com」。代理客户端没开时扫不到任何端口，只能等它起来再点重试。
 
 ## 免责声明
 
