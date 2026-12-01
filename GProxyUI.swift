@@ -408,6 +408,16 @@ private final class MonitorModel: ObservableObject {
 
     private static func proxyDictionary(_ proxy: String) -> [AnyHashable: Any] {
         guard let url = URL(string: proxy), let host = url.host else { return [:] }
+        // 启动脚本在只开 SOCKS 的系统代理下会传 socks5h://，这里要认；
+        // 否则连接会退化成直连，监控卡会静默显示全红。
+        if url.scheme?.hasPrefix("socks") == true {
+            let port = url.port ?? 1080
+            return [
+                kCFNetworkProxiesSOCKSEnable: 1,
+                kCFNetworkProxiesSOCKSProxy: host,
+                kCFNetworkProxiesSOCKSPort: port,
+            ] as [AnyHashable: Any]
+        }
         let port = url.port ?? (url.scheme == "https" ? 443 : 80)
         return [
             kCFNetworkProxiesHTTPEnable: 1,
@@ -545,6 +555,15 @@ private struct MonitorView: View {
                     .foregroundStyle(.white.opacity(0.5))
             }
             Spacer()
+            Button(action: { NotificationCenter.default.post(name: .gproxyOpenDiagnostics, object: nil) }) {
+                Image(systemName: "stethoscope")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .frame(width: 26, height: 26)
+                    .background(.white.opacity(0.07), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("诊断")
             Button(action: { NSApp.keyWindow?.miniaturize(nil) }) {
                 Image(systemName: "minus")
                     .font(.system(size: 10, weight: .bold))
@@ -909,6 +928,909 @@ private func runBrandDialog(
 }
 
 @MainActor
+// MARK: - 诊断（doctor）
+
+extension Notification.Name {
+    static let gproxyOpenDiagnostics = Notification.Name("GProxyOpenDiagnostics")
+}
+
+private struct DoctorProbe: Decodable {
+    let reachable: Bool
+    let code: String?
+    let timeS: Double?
+    let curlRc: Int?
+    enum CodingKeys: String, CodingKey {
+        case reachable, code
+        case timeS = "time_s"
+        case curlRc = "curl_rc"
+    }
+}
+
+private struct DoctorTarget: Decodable {
+    let host: String
+    let direct: DoctorProbe?
+    let viaProxy: DoctorProbe?
+    enum CodingKeys: String, CodingKey {
+        case host, direct
+        case viaProxy = "via_proxy"
+    }
+}
+
+private struct DoctorGroup: Decodable {
+    let targets: [DoctorTarget]
+    let anyReachable: Bool
+    enum CodingKeys: String, CodingKey {
+        case targets
+        case anyReachable = "any_reachable"
+    }
+}
+
+private struct DoctorGroups: Decodable {
+    let login: DoctorGroup
+    let region: DoctorGroup
+    let business: DoctorGroup
+    let app: DoctorGroup
+}
+
+private struct DoctorStage1: Decodable {
+    let elapsedS: Double?
+    let timeoutS: Int?
+    let groups: DoctorGroups
+    enum CodingKeys: String, CodingKey {
+        case groups
+        case elapsedS = "elapsed_s"
+        case timeoutS = "timeout_s"
+    }
+}
+
+private struct DoctorProcesses: Decodable {
+    let mainPid: Int?
+    let languageServerPid: Int?
+    enum CodingKeys: String, CodingKey {
+        case mainPid = "main_pid"
+        case languageServerPid = "language_server_pid"
+    }
+}
+
+private struct DoctorSystemProxy: Decodable {
+    let httpEnable: Int?
+    let httpPort: Int?
+    let httpsEnable: Int?
+    let httpsPort: Int?
+    let socksEnable: Int?
+    let socksPort: Int?
+    let anyEnabled: Bool
+    let probeProxy: String?
+    enum CodingKeys: String, CodingKey {
+        case httpEnable = "http_enable"
+        case httpPort = "http_port"
+        case httpsEnable = "https_enable"
+        case httpsPort = "https_port"
+        case socksEnable = "socks_enable"
+        case socksPort = "socks_port"
+        case anyEnabled = "any_enabled"
+        case probeProxy = "probe_proxy"
+    }
+}
+
+private struct DoctorStage0: Decodable {
+    let appPath: String
+    let installed: Bool
+    let version: String?
+    let mainBinary: Bool
+    let languageServerBinary: Bool
+    let processes: DoctorProcesses
+    let systemProxy: DoctorSystemProxy
+    enum CodingKeys: String, CodingKey {
+        case appPath = "app_path"
+        case installed, version
+        case mainBinary = "main_binary"
+        case languageServerBinary = "language_server_binary"
+        case processes
+        case systemProxy = "system_proxy"
+    }
+}
+
+private struct DoctorRegion: Decodable {
+    let status: String
+    let evidence: String
+    let recordedAt: String?
+    let regionGroupReachable: Bool
+    let note: String?
+    enum CodingKeys: String, CodingKey {
+        case status, evidence, note
+        case recordedAt = "recorded_at"
+        case regionGroupReachable = "region_group_reachable"
+    }
+}
+
+private struct DoctorInjection: Decodable {
+    let verdict: String
+    let basis: String
+    let detail: String
+    let evidence: String
+    let requiresPort: Bool
+    let connectionsViaProxy: Int
+    let connectionsDirect: Int
+    let lsofElapsedS: Double?
+    enum CodingKeys: String, CodingKey {
+        case verdict, basis, detail, evidence
+        case requiresPort = "requires_port"
+        case connectionsViaProxy = "connections_via_proxy"
+        case connectionsDirect = "connections_direct"
+        case lsofElapsedS = "lsof_elapsed_s"
+    }
+}
+
+private struct DoctorSummary: Decodable {
+    let installed: Bool
+    let systemProxyOn: Bool
+    let connectivity: String
+    let region: String
+    let injection: String
+    enum CodingKeys: String, CodingKey {
+        case installed
+        case systemProxyOn = "system_proxy_on"
+        case connectivity, region, injection
+    }
+}
+
+private struct DoctorReport: Decodable {
+    let schema: Int
+    let doctorVersion: String
+    let generatedAt: String
+    let stage0: DoctorStage0
+    let stage1: DoctorStage1?
+    let region: DoctorRegion
+    let injection: DoctorInjection
+    let summary: DoctorSummary
+    enum CodingKeys: String, CodingKey {
+        case schema
+        case doctorVersion = "doctor_version"
+        case generatedAt = "generated_at"
+        case stage0 = "stage0_environment"
+        case stage1 = "stage1_connectivity"
+        case region = "region_check"
+        case injection = "proxy_injection"
+        case summary
+    }
+}
+
+private struct DoctorOutput {
+    let stdout: String
+    let stderr: String
+}
+
+private func doctorScriptURL() -> URL? {
+    var candidates: [URL] = []
+    if let override = ProcessInfo.processInfo.environment["GPROXY_DOCTOR"], !override.isEmpty {
+        candidates.append(URL(fileURLWithPath: override))
+    }
+    if let resources = Bundle.main.resourceURL {
+        candidates.append(resources.appendingPathComponent("scripts/gproxy_doctor.sh"))
+    }
+    // 沿可执行文件所在目录逐级上溯：源码目录、GProxyMonitor.app 内部、以及
+    // 被内嵌进 GProxyLauncher.app/Contents/Resources/ 的嵌套布局都能命中。
+    var directory = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+    for _ in 0..<7 {
+        candidates.append(directory.appendingPathComponent("gproxy_doctor.sh"))
+        candidates.append(directory.appendingPathComponent("scripts/gproxy_doctor.sh"))
+        let parent = directory.deletingLastPathComponent()
+        if parent.path == directory.path { break }
+        directory = parent
+    }
+    candidates.append(URL(fileURLWithPath: NSHomeDirectory())
+        .appendingPathComponent("Library/Application Support/GProxy/scripts/gproxy_doctor.sh"))
+    for candidate in candidates {
+        let path = candidate.standardizedFileURL.path
+        if FileManager.default.isExecutableFile(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+    }
+    return nil
+}
+
+private func runDoctorProcess(arguments: [String], completion: @escaping (Result<DoctorOutput, Error>) -> Void) {
+    DispatchQueue.global(qos: .userInitiated).async {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = arguments
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        do {
+            try process.run()
+        } catch {
+            DispatchQueue.main.async { completion(.failure(error)) }
+            return
+        }
+        // 两个 pipe 必须并发读：串行读到 EOF 时，若另一路缓冲写满（64KB）
+        // 子进程会阻塞在写、永远不退出，waitUntilExit 就等死。
+        let group = DispatchGroup()
+        var outData = Data()
+        var errData = Data()
+        DispatchQueue.global(qos: .userInitiated).async(group: group) {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        }
+        DispatchQueue.global(qos: .userInitiated).async(group: group) {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        }
+        group.wait()
+        process.waitUntilExit()
+        let output = DoctorOutput(
+            stdout: String(decoding: outData, as: UTF8.self),
+            stderr: String(decoding: errData, as: UTF8.self)
+        )
+        DispatchQueue.main.async { completion(.success(output)) }
+    }
+}
+
+@MainActor
+private final class DiagnosticsModel: ObservableObject {
+    @Published private(set) var report: DoctorReport?
+    @Published private(set) var running = false
+    @Published private(set) var errorText: String?
+    @Published private(set) var savedPath: String?
+    @Published private(set) var finishedAt: Date?
+    @Published private(set) var regionStatus: String
+
+    init() {
+        regionStatus = UserDefaults.standard.string(forKey: "GProxyRegionAttestation") ?? "not_checked"
+    }
+
+    var regionArgument: String {
+        switch regionStatus {
+        case "user_attested_supported": return "supported"
+        case "user_attested_unsupported": return "unsupported"
+        case "user_attested_skipped": return "skipped"
+        default: return ""
+        }
+    }
+
+    /// 仅供 --render-view 测试缝注入假报告。
+    func inject(_ report: DoctorReport) {
+        self.report = report
+        finishedAt = Date()
+    }
+
+    func setRegion(_ status: String) {
+        regionStatus = status
+        UserDefaults.standard.set(status, forKey: "GProxyRegionAttestation")
+        UserDefaults.standard.set(Date(), forKey: "GProxyRegionAttestedAt")
+    }
+
+    func run(save: Bool = false) {
+        guard !running else { return }
+        guard let script = doctorScriptURL() else {
+            errorText = "找不到 gproxy_doctor.sh，请重新安装启动器"
+            return
+        }
+        running = true
+        errorText = nil
+        if save { savedPath = nil }
+        var arguments = [script.path, "--timeout", "4"]
+        if !regionArgument.isEmpty {
+            arguments.append(contentsOf: ["--region", regionArgument])
+        }
+        if save { arguments.append("--save") }
+        runDoctorProcess(arguments: arguments) { [weak self] result in
+            guard let self else { return }
+            self.running = false
+            switch result {
+            case .failure(let error):
+                self.errorText = "执行失败：\(error.localizedDescription)"
+            case .success(let output):
+                if let data = output.stdout.data(using: .utf8),
+                   let decoded = try? JSONDecoder().decode(DoctorReport.self, from: data) {
+                    self.report = decoded
+                    self.finishedAt = Date()
+                } else {
+                    self.errorText = output.stderr.isEmpty ? "诊断输出不是合法 JSON" : output.stderr
+                }
+                if save {
+                    for line in output.stderr.split(separator: "\n").reversed() {
+                        guard line.contains("快照已保存") else { continue }
+                        if let separator = line.range(of: "：") {
+                            self.savedPath = String(line[separator.upperBound...]).trimmingCharacters(in: .whitespaces)
+                        } else {
+                            self.savedPath = String(line)
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 地区确认引导（应用内弹窗，回调式）
+
+private enum GuideBannerKind {
+    case ok, warn, bad
+
+    var color: Color {
+        switch self {
+        case .ok: return brandGreen
+        case .warn: return Color(red: 1.0, green: 0.78, blue: 0.30)
+        case .bad: return Color(red: 1.0, green: 0.42, blue: 0.40)
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .ok: return "checkmark.circle.fill"
+        case .warn: return "exclamationmark.triangle.fill"
+        case .bad: return "xmark.octagon.fill"
+        }
+    }
+}
+
+private struct RegionGuideView: View {
+    let bannerKind: GuideBannerKind
+    let bannerText: String
+    let onSupported: () -> Void
+    let onUnsupported: () -> Void
+    let onOpenTerms: () -> Void
+    let onOpenForm: () -> Void
+    let onOpenFaq: () -> Void
+
+    var body: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    BrandMark(size: 30)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("G PROXY")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .tracking(1.2)
+                        Text("地区确认")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                    Spacer()
+                }
+
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: bannerKind.icon)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(bannerKind.color)
+                    Text(bannerText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.78))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(bannerKind.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(bannerKind.color.opacity(0.30), lineWidth: 1)
+                )
+
+                VStack(alignment: .leading, spacing: 8) {
+                    stepRow(index: "1", text: "用登录 Antigravity 的那个 Google 账号打开浏览器。多账号时先看右上角头像，确认没串号。")
+                    stepRow(index: "2", text: "打开 https://policies.google.com/terms")
+                    stepRow(index: "3", text: "看标题下方那行「国家/地区版本」，这就是该账号的关联地区。")
+                }
+
+                Text("中国大陆、中国香港、中国澳门都不在支持列表内（台湾在列）。地区不对可提交更正，官方未公示审核时长，通过后需退出 Antigravity 重新登录。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.48))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text("已登录状态下，条款页显示的是账号关联地区，与代理出口无关，挂着代理查结果一样准。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.48))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 8) {
+                    linkButton(title: "打开条款页", action: onOpenTerms)
+                    linkButton(title: "改地区", action: onOpenForm)
+                    linkButton(title: "支持列表", action: onOpenFaq)
+                    Spacer()
+                }
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: 10) {
+                    Button(action: onUnsupported) {
+                        Text("地区不对")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    Button(action: onSupported) {
+                        Text("在支持地区")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(LinearGradient(colors: [brandMint, brandGreen], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .shadow(color: brandGreen.opacity(0.25), radius: 10, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+            .foregroundStyle(.white)
+        }
+        .frame(width: 460, height: 420)
+        .background(Color.clear)
+        .preferredColorScheme(.dark)
+        .onExitCommand(perform: onUnsupported)
+    }
+
+    private func stepRow(index: String, text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(index)
+                .font(.system(size: 9, weight: .bold, design: .rounded))
+                .foregroundStyle(brandMint)
+                .frame(width: 16, height: 16)
+                .background(brandGreen.opacity(0.16), in: Circle())
+            Text(text)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.white.opacity(0.70))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func linkButton(title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(brandMint.opacity(0.9))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(brandGreen.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+@MainActor
+private final class RegionGuideController {
+    private var window: NSWindow?
+    private var onFinish: ((String?) -> Void)?
+
+    func present(bannerKind: GuideBannerKind, bannerText: String, completion: @escaping (String?) -> Void) {
+        if let window {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        onFinish = completion
+        let view = RegionGuideView(
+            bannerKind: bannerKind,
+            bannerText: bannerText,
+            onSupported: { [weak self] in self?.finish("supported") },
+            onUnsupported: { [weak self] in self?.finish("unsupported") },
+            onOpenTerms: { openExternal("https://policies.google.com/terms") },
+            onOpenForm: { openExternal("https://policies.google.com/country-association-form") },
+            onOpenFaq: { openExternal("https://antigravity.google/docs/faq#what-is-google-antigravitys-geographical-availability") }
+        )
+        let created = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 420),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        created.isOpaque = false
+        created.backgroundColor = .clear
+        created.hasShadow = true
+        created.isMovableByWindowBackground = true
+        created.isReleasedWhenClosed = false
+        created.appearance = NSAppearance(named: .darkAqua)
+        created.contentView = NSHostingController(rootView: view).view
+        created.center()
+        created.level = .floating
+        window = created
+        NSApp.activate(ignoringOtherApps: true)
+        created.makeKeyAndOrderFront(nil)
+    }
+
+    private func finish(_ result: String?) {
+        window?.orderOut(nil)
+        window = nil
+        let callback = onFinish
+        onFinish = nil
+        callback?(result)
+    }
+
+    fileprivate func dismissIfPresented() {
+        guard window != nil else { return }
+        finish(nil)
+    }
+}
+
+private func openExternal(_ urlString: String) {
+    guard let url = URL(string: urlString) else { return }
+    NSWorkspace.shared.open(url)
+}
+
+// MARK: - 诊断面板
+
+private struct DoctorRow: View {
+    let label: String
+    let value: String
+    let tone: Color
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.white.opacity(0.48))
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(tone)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+}
+
+private struct DoctorSection<Content: View>: View {
+    let title: String
+    let icon: String
+    let content: Content
+
+    init(title: String, icon: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.icon = icon
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(brandMint.opacity(0.75))
+                Text(title)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.55))
+                Spacer()
+            }
+            content
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private struct DiagnosticsView: View {
+    @EnvironmentObject private var model: DiagnosticsModel
+    let onClose: () -> Void
+    let onOpenGuide: () -> Void
+
+    var body: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                if let report = model.report {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            environmentSection(report)
+                            connectivitySection(report)
+                            regionSection(report)
+                            injectionSection(report)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else if let error = model.errorText {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("诊断没有跑起来", systemImage: "xmark.octagon.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color(red: 1.0, green: 0.42, blue: 0.40))
+                        Text(error)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(red: 1.0, green: 0.42, blue: 0.40).opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Spacer(minLength: 0)
+                } else {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("正在检查环境、连通性与代理注入…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                footer
+            }
+            .padding(18)
+            .foregroundStyle(.white)
+        }
+        .frame(width: 460, height: 640)
+        .background(Color.clear)
+        .preferredColorScheme(.dark)
+        .onExitCommand(perform: onClose)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            BrandMark(size: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("G PROXY")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .tracking(1.2)
+                Text("环境诊断")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+            Spacer()
+            if model.running {
+                ProgressView()
+                    .controlSize(.mini)
+            }
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .frame(width: 24, height: 24)
+                    .background(.white.opacity(0.07), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("关闭")
+        }
+    }
+
+    private func environmentSection(_ report: DoctorReport) -> some View {
+        DoctorSection(title: "环境", icon: "desktopcomputer") {
+            VStack(spacing: 4) {
+                DoctorRow(label: "Antigravity", value: report.stage0.installed ? "已安装 \(report.stage0.version ?? "版本未知")" : "未安装", tone: report.stage0.installed ? .white.opacity(0.85) : warnColor)
+                DoctorRow(label: "二进制", value: binaryText(report.stage0), tone: report.stage0.mainBinary && report.stage0.languageServerBinary ? .white.opacity(0.85) : warnColor)
+                DoctorRow(label: "主进程", value: pidText(report.stage0.processes.mainPid), tone: report.stage0.processes.mainPid != nil ? brandMint : .white.opacity(0.55))
+                DoctorRow(label: "language_server", value: pidText(report.stage0.processes.languageServerPid), tone: report.stage0.processes.languageServerPid != nil ? brandMint : .white.opacity(0.55))
+                DoctorRow(label: "系统代理", value: systemProxyText(report.stage0.systemProxy), tone: report.stage0.systemProxy.anyEnabled ? brandMint : warnColor)
+            }
+        }
+    }
+
+    private func connectivitySection(_ report: DoctorReport) -> some View {
+        DoctorSection(title: "分流连通", icon: "antenna.radiowaves.left.and.right") {
+            VStack(spacing: 4) {
+                if let stage1 = report.stage1 {
+                    groupRow("登录", stage1.groups.login)
+                    groupRow("区域", stage1.groups.region)
+                    groupRow("业务", stage1.groups.business)
+                    groupRow("应用站", stage1.groups.app)
+                    if let elapsed = stage1.elapsedS {
+                        HStack {
+                            Spacer()
+                            Text(String(format: "耗时 %.2fs（超时 %ds）", elapsed, stage1.timeoutS ?? 4))
+                                .font(.system(size: 9))
+                                .foregroundStyle(.white.opacity(0.30))
+                        }
+                    }
+                } else {
+                    DoctorRow(label: "本轮", value: "跳过探测（--no-probe）", tone: .white.opacity(0.55))
+                }
+            }
+        }
+    }
+
+    private func groupRow(_ label: String, _ group: DoctorGroup) -> some View {
+        let reachable = group.targets.compactMap { target -> DoctorProbe? in
+            target.viaProxy ?? target.direct
+        }.filter { $0.reachable }
+        let first = reachable.first
+        let detail: String
+        if let first {
+            let latency = first.timeS.map { String(format: " %.2fs", $0) } ?? ""
+            detail = "通 · \(reachable.count)/\(group.targets.count)\(latency)"
+        } else {
+            detail = "不通 · 0/\(group.targets.count)"
+        }
+        return DoctorRow(label: label, value: detail, tone: group.anyReachable ? brandMint : warnColor)
+    }
+
+    private func regionSection(_ report: DoctorReport) -> some View {
+        DoctorSection(title: "地区", icon: "globe.asia.australia") {
+            VStack(spacing: 4) {
+                DoctorRow(label: "结论", value: regionStatusText(report.region.status), tone: regionTone(report.region.status))
+                DoctorRow(label: "证据", value: report.region.evidence == "user_attested" ? "你自述（非程序验证）" : "无", tone: .white.opacity(0.55))
+                DoctorRow(label: "条款页可达", value: report.region.regionGroupReachable ? "是" : "否", tone: report.region.regionGroupReachable ? brandMint : warnColor)
+                if let note = report.region.note, !note.isEmpty {
+                    Text(note)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(warnColor.opacity(0.85))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button(action: onOpenGuide) {
+                        Text("去确认地区")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(brandMint.opacity(0.9))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(brandGreen.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func injectionSection(_ report: DoctorReport) -> some View {
+        DoctorSection(title: "代理注入", icon: "arrow.triangle.branch") {
+            VStack(alignment: .leading, spacing: 4) {
+                DoctorRow(label: "判定", value: injectionText(report.injection.verdict), tone: injectionTone(report.injection.verdict))
+                DoctorRow(label: "依据", value: report.injection.basis, tone: .white.opacity(0.55))
+                Text(report.injection.detail)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.white.opacity(0.48))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if report.injection.connectionsViaProxy > 0 || report.injection.connectionsDirect > 0 {
+                    DoctorRow(
+                        label: "连接",
+                        value: "代理 \(report.injection.connectionsViaProxy) · 直连 \(report.injection.connectionsDirect)",
+                        tone: .white.opacity(0.55)
+                    )
+                }
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            if let saved = model.savedPath {
+                Label("已存快照", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(brandMint.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(saved)
+            } else if let finished = model.finishedAt {
+                Text("更新 \(finished.formatted(date: .omitted, time: .standard))")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.white.opacity(0.28))
+            }
+            Spacer()
+            Button(action: { model.run(save: true) }) {
+                Text("导出快照")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(model.running ? 0.35 : 0.75))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(model.running)
+            Button(action: { model.run(save: false) }) {
+                Text(model.running ? "检查中…" : "重新检查")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(LinearGradient(colors: [brandMint, brandGreen], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .opacity(model.running ? 0.45 : 1)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.running)
+        }
+    }
+
+    private var warnColor: Color { Color(red: 1.0, green: 0.72, blue: 0.35) }
+
+    private func pidText(_ pid: Int?) -> String {
+        if let pid { return "运行中 · \(pid)" }
+        return "未运行"
+    }
+
+    private func binaryText(_ stage0: DoctorStage0) -> String {
+        let main = stage0.mainBinary ? "主程序 ✓" : "主程序 ✗"
+        let ls = stage0.languageServerBinary ? "sidecar ✓" : "sidecar ✗"
+        return "\(main) · \(ls)"
+    }
+
+    private func systemProxyText(_ proxy: DoctorSystemProxy) -> String {
+        if proxy.anyEnabled {
+            var parts: [String] = []
+            if proxy.httpEnable == 1, let port = proxy.httpPort { parts.append("HTTP \(port)") }
+            if proxy.httpsEnable == 1, let port = proxy.httpsPort { parts.append("HTTPS \(port)") }
+            if proxy.socksEnable == 1, let port = proxy.socksPort { parts.append("SOCKS \(port)") }
+            return parts.isEmpty ? "已开启" : parts.joined(separator: " · ")
+        }
+        return "未开启"
+    }
+
+    private func regionStatusText(_ status: String) -> String {
+        switch status {
+        case "user_attested_supported": return "你确认在支持地区"
+        case "user_attested_unsupported": return "你确认地区不支持"
+        case "user_attested_skipped": return "你跳过了确认"
+        default: return "未确认"
+        }
+    }
+
+    private func regionTone(_ status: String) -> Color {
+        switch status {
+        case "user_attested_supported": return brandMint
+        case "user_attested_unsupported": return Color(red: 1.0, green: 0.42, blue: 0.40)
+        case "user_attested_skipped": return .white.opacity(0.55)
+        default: return warnColor
+        }
+    }
+
+    private func injectionText(_ verdict: String) -> String {
+        switch verdict {
+        case "not_installed": return "无法判定（未安装）"
+        case "not_needed": return "不需要单独注入"
+        case "needed": return "需要注入代理环境变量"
+        case "mixed": return "部分走代理，建议注入"
+        default: return "无法判定"
+        }
+    }
+
+    private func injectionTone(_ verdict: String) -> Color {
+        switch verdict {
+        case "not_needed": return brandMint
+        case "needed", "mixed": return warnColor
+        default: return .white.opacity(0.55)
+        }
+    }
+}
+
+@MainActor
+private final class DiagnosticsWindowController {
+    private var window: NSWindow?
+
+    func present(model: DiagnosticsModel, onOpenGuide: @escaping () -> Void) {
+        if let window {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            model.run(save: false)
+            return
+        }
+        let view = DiagnosticsView(
+            onClose: { [weak self] in self?.close() },
+            onOpenGuide: onOpenGuide
+        )
+        .environmentObject(model)
+        let created = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 640),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        created.isOpaque = false
+        created.backgroundColor = .clear
+        created.hasShadow = true
+        created.isMovableByWindowBackground = true
+        created.isReleasedWhenClosed = false
+        created.appearance = NSAppearance(named: .darkAqua)
+        created.contentView = NSHostingController(rootView: view).view
+        created.center()
+        created.level = .floating
+        window = created
+        NSApp.activate(ignoringOtherApps: true)
+        created.makeKeyAndOrderFront(nil)
+        model.run(save: false)
+    }
+
+    func close() {
+        window?.orderOut(nil)
+        window = nil
+    }
+}
+
+@MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let model: MonitorModel
     private let traffic: TrafficModel
@@ -917,6 +1839,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var eventMonitor: Any?
     private var dragMouseStart: NSPoint?
     private var dragWindowOrigin: NSPoint?
+    private let diagnostics = DiagnosticsModel()
+    private let diagnosticsWindow = DiagnosticsWindowController()
+    private let regionGuide = RegionGuideController()
+    private var diagnosticsObserver: NSObjectProtocol?
 
     init(proxy: String, interval: Double) {
         model = MonitorModel(proxy: proxy, interval: interval)
@@ -979,6 +1905,31 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         model.start()
         traffic.start()
+        diagnosticsObserver = NotificationCenter.default.addObserver(
+            forName: .gproxyOpenDiagnostics,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.openDiagnostics() }
+        }
+        if diagnostics.regionStatus == "not_checked" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.diagnostics.run(save: false)
+            }
+        }
+        // 调试钩子：无辅助功能权限时，靠这两个环境变量把窗口顶出来，
+        // 再用 CGWindowList 读窗口几何验证真的建成了。
+        let env = ProcessInfo.processInfo.environment
+        if env["GPROXY_OPEN_DIAGNOSTICS"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.openDiagnostics()
+            }
+        }
+        if env["GPROXY_OPEN_REGION_GUIDE"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+                self?.presentRegionGuide()
+            }
+        }
     }
 
     private func setupStatusItem() {
@@ -992,6 +1943,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let showItem = NSMenuItem(title: "显示 G Proxy", action: #selector(showMonitor), keyEquivalent: "")
         showItem.target = self
         menu.addItem(showItem)
+        let diagnoseItem = NSMenuItem(title: "环境诊断", action: #selector(openDiagnostics), keyEquivalent: "d")
+        diagnoseItem.target = self
+        menu.addItem(diagnoseItem)
         menu.addItem(.separator())
         let quitItem = NSMenuItem(title: "退出 G Proxy", action: #selector(quitMonitor), keyEquivalent: "q")
         quitItem.target = self
@@ -1011,6 +1965,49 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func quitMonitor() {
         NSApp.terminate(nil)
+    }
+
+    @objc private func openDiagnostics() {
+        diagnosticsWindow.present(model: diagnostics, onOpenGuide: { [weak self] in self?.presentRegionGuide() })
+    }
+
+    private func presentRegionGuide() {
+        guard let report = diagnostics.report else {
+            regionGuide.present(
+                bannerKind: .warn,
+                bannerText: "还没跑过诊断，先确认条款页能否打开再照着核对。"
+            ) { [weak self] result in self?.recordRegion(result) }
+            return
+        }
+        let regionReachable = report.region.regionGroupReachable
+        let proxyOn = report.stage0.systemProxy.anyEnabled
+        let kind: GuideBannerKind
+        let text: String
+        if regionReachable {
+            kind = .ok
+            text = "条款页当前可达，可以照着下面三步核对账号地区。"
+        } else if proxyOn {
+            kind = .warn
+            text = "系统代理已开启，但条款页仍然打不开。先确认代理本身是否能连通，再回来核对地区。"
+        } else {
+            kind = .bad
+            text = "当前直连打不开条款页（policies.google.com），需要先开启代理才能核对。"
+        }
+        regionGuide.present(bannerKind: kind, bannerText: text) { [weak self] result in
+            self?.recordRegion(result)
+        }
+    }
+
+    private func recordRegion(_ result: String?) {
+        switch result {
+        case "supported":
+            diagnostics.setRegion("user_attested_supported")
+            diagnostics.run(save: false)
+        case "unsupported":
+            diagnostics.setRegion("user_attested_unsupported")
+        default:
+            diagnostics.setRegion("user_attested_skipped")
+        }
     }
 
     private func handleWindowEvent(_ event: NSEvent) -> NSEvent? {
@@ -1061,6 +2058,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             NSEvent.removeMonitor(eventMonitor)
             self.eventMonitor = nil
         }
+        if let diagnosticsObserver {
+            NotificationCenter.default.removeObserver(diagnosticsObserver)
+            self.diagnosticsObserver = nil
+        }
+        diagnosticsWindow.close()
+        regionGuide.dismissIfPresented()
         model.stop()
         traffic.stop()
     }
@@ -1069,6 +2072,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 @main
 @MainActor
 private struct GProxyUI {
+    /// 离屏渲染任意 SwiftUI 视图为 PNG 数据。
+    /// 必须走 NSHostingView + cacheDisplay：ImageRenderer 不渲染 ScrollView
+    /// 内部与 ultraThinMaterial 材质，出图会是空白。
+    @MainActor
+    static func render<V: View>(_ view: V, size: NSSize) -> Data {
+        let hosting = NSHostingView(rootView: view)
+        hosting.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = hosting
+        window.orderFrontRegardless()
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        hosting.layoutSubtreeIfNeeded()
+        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { return Data() }
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        return rep.representation(using: .png, properties: [:]) ?? Data()
+    }
+
     static func main() {
         let arguments = CommandLine.arguments
         let application = NSApplication.shared
@@ -1083,6 +2105,173 @@ private struct GProxyUI {
             )
             print(restart ? "restart" : "cancel")
             exit(restart ? 0 : 1)
+        }
+
+        if let regionIndex = arguments.firstIndex(of: "--render-region") {
+            guard regionIndex + 2 < arguments.count else {
+                FileHandle.standardError.write(Data("--render-region 需要 <ok|warn|bad> <输出png>\n".utf8))
+                exit(2)
+            }
+            let kindName = arguments[regionIndex + 1]
+            let outPath = arguments[regionIndex + 2]
+            let kind: GuideBannerKind = kindName == "ok" ? .ok : (kindName == "bad" ? .bad : .warn)
+            let text: String
+            switch kind {
+            case .ok: text = "条款页当前可达，可以直接核对。"
+            case .bad: text = "当前直连打不开条款页（policies.google.com），需要先开启代理才能核对。"
+            case .warn: text = "系统代理已开启但条款页仍打不开，请先检查代理是否正常。"
+            }
+            let view = RegionGuideView(
+                bannerKind: kind,
+                bannerText: text,
+                onSupported: {},
+                onUnsupported: {},
+                onOpenTerms: {},
+                onOpenForm: {},
+                onOpenFaq: {}
+            )
+            .frame(width: 460, height: 420)
+            try? GProxyUI.render(view, size: NSSize(width: 460, height: 420))
+                .write(to: URL(fileURLWithPath: outPath))
+            print("rendered=\(outPath)")
+            exit(0)
+        }
+
+        if let renderIndex = arguments.firstIndex(of: "--render-view") {
+            // 离屏渲染诊断视图为 PNG：屏幕录制权限不可用时，这是唯一能
+            // 真正看到界面长什么样、且验证视图不会崩的办法。
+            guard renderIndex + 2 < arguments.count else {
+                FileHandle.standardError.write(Data("--render-view 需要 <json路径> <输出png>\n".utf8))
+                exit(2)
+            }
+            let reportPath = arguments[renderIndex + 1]
+            let outPath = arguments[renderIndex + 2]
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: reportPath)),
+                  let report = try? JSONDecoder().decode(DoctorReport.self, from: data) else {
+                FileHandle.standardError.write(Data("报告解码失败\n".utf8))
+                exit(1)
+            }
+            let model = DiagnosticsModel()
+            model.inject(report)
+            let view = DiagnosticsView(onClose: {}, onOpenGuide: {})
+                .environmentObject(model)
+                .frame(width: 460, height: 640)
+            // 必须走 NSHostingView + cacheDisplay：ImageRenderer 不渲染
+            // ScrollView 内部与 ultraThinMaterial 材质，出图会是空白。
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: 460, height: 640)
+            let hostWindow = NSWindow(
+                contentRect: hosting.frame,
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            hostWindow.appearance = NSAppearance(named: .darkAqua)
+            hostWindow.contentView = hosting
+            hostWindow.orderFrontRegardless()
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+            hosting.layoutSubtreeIfNeeded()
+            guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
+                FileHandle.standardError.write(Data("渲染失败：无法分配位图\n".utf8))
+                exit(1)
+            }
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]) else {
+                FileHandle.standardError.write(Data("渲染失败：PNG 编码失败\n".utf8))
+                exit(1)
+            }
+            do {
+                try png.write(to: URL(fileURLWithPath: outPath))
+                print("rendered=\(outPath) bytes=\(png.count)")
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data("写入失败：\(error)\n".utf8))
+                exit(1)
+            }
+        }
+
+        if arguments.contains("--doctor-script") {
+            if let script = doctorScriptURL() {
+                print(script.path)
+                exit(0)
+            }
+            FileHandle.standardError.write(Data("找不到 gproxy_doctor.sh\n".utf8))
+            exit(1)
+        }
+
+        if arguments.contains("--diagnose") {
+            // 无界面跑一遍完整诊断链路：找脚本 → 起进程 → 收 stdout → 解码。
+            // GUI 之外唯一能把这条链路验通的方式。
+            guard let script = doctorScriptURL() else {
+                FileHandle.standardError.write(Data("找不到 gproxy_doctor.sh\n".utf8))
+                exit(1)
+            }
+            // 这里必须同步执行：runDoctorProcess 会把 completion 派回主队列，
+            // 而 CLI 模式主线程没有 runloop，等信号量会死锁。
+            let passThrough = Array(arguments.drop(while: { $0 != "--diagnose" }).dropFirst())
+            var doctorArguments = [script.path, "--timeout", "4"]
+            doctorArguments.append(contentsOf: passThrough)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            process.arguments = doctorArguments
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            process.standardOutput = outPipe
+            process.standardError = errPipe
+            do {
+                try process.run()
+            } catch {
+                FileHandle.standardError.write(Data("执行失败：\(error.localizedDescription)\n".utf8))
+                exit(1)
+            }
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let stdout = String(decoding: outData, as: UTF8.self)
+            let stdoutErr = String(decoding: errData, as: UTF8.self)
+            guard let data = stdout.data(using: .utf8),
+                  let report = try? JSONDecoder().decode(DoctorReport.self, from: data) else {
+                FileHandle.standardError.write(Data(("解码失败：" + stdoutErr).utf8))
+                exit(1)
+            }
+            print("region=\(report.region.status)")
+            print("connectivity=\(report.summary.connectivity)")
+            print("injection=\(report.injection.verdict)/\(report.injection.basis)")
+            print("system_proxy_on=\(report.summary.systemProxyOn)")
+            print("saved_stderr=\(stdoutErr.contains("快照已保存"))")
+            exit(0)
+        }
+
+        if let decodeIndex = arguments.firstIndex(of: "--decode-doctor") {
+            guard decodeIndex + 1 < arguments.count else {
+                FileHandle.standardError.write(Data("--decode-doctor 需要 JSON 文件路径\n".utf8))
+                exit(2)
+            }
+            let path = arguments[decodeIndex + 1]
+            do {
+                let data = try Data(contentsOf: URL(fileURLWithPath: path))
+                let report = try JSONDecoder().decode(DoctorReport.self, from: data)
+                let stage1 = report.stage1.map { "\($0.groups.login.targets.count)" } ?? "null"
+                let lines = [
+                    "schema=\(report.schema)",
+                    "doctor=\(report.doctorVersion)",
+                    "installed=\(report.stage0.installed)",
+                    "version=\(report.stage0.version ?? "null")",
+                    "pids=\(report.stage0.processes.mainPid.map(String.init) ?? "null")/\(report.stage0.processes.languageServerPid.map(String.init) ?? "null")",
+                    "proxy=\(report.stage0.systemProxy.anyEnabled)",
+                    "stage1=\(stage1)",
+                    "connectivity=\(report.summary.connectivity)",
+                    "region=\(report.region.status)",
+                    "injection=\(report.injection.verdict)/\(report.injection.basis)",
+                    "requires_port=\(report.injection.requiresPort)",
+                ]
+                print(lines.joined(separator: "\n"))
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data("解码失败：\(error)\n".utf8))
+                exit(1)
+            }
         }
 
         if arguments.contains("--error") {

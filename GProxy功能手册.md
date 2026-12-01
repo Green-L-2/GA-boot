@@ -212,6 +212,7 @@ GProxyUI.swift                 监控窗口的全部源码（SwiftUI / AppKit）
 antigravity_proxy_launch.sh    桌面入口实际执行的编排脚本
 antigravity_proxy_on.sh        读取端口、注入代理、启动 Antigravity
 antigravity_proxy_off.sh       退出 Antigravity 并清理旧版遗留变量
+gproxy_doctor.sh               环境诊断（只读，输出 JSON）
 gproxy_launcher.sh             .app 内的启动器（自定位，无绝对路径）
 build_gproxy_ui.sh             编译 GProxyMonitor.app
 build_launcher_app.sh          构建并安装 GProxyLauncher.app
@@ -221,6 +222,27 @@ build_app_icon.sh              由 make_app_icon.swift 生成 .icns
 构建产物 `GProxyMonitor.app` / `GProxyLauncher.app` 不入库。
 
 所有脚本都用 `${0:A:h}` 自定位，不写死绝对路径；整个目录可以被移动到任意位置。
+
+### 环境诊断
+
+监控卡右上角的「诊断」按钮（或菜单栏 G →「环境诊断」）会跑一遍只读检查，回答五个问题：
+
+| 问题 | 怎么回答的 |
+|---|---|
+| Antigravity 装了吗 | 查 `/Applications/Antigravity.app` 与两个二进制，读 Info.plist 拿版本 |
+| 代理开了吗 | 读 `scutil --proxy` 的 HTTP 与 SOCKS 六键 |
+| 账号在支持地区吗 | **需你自己核对**：按弹窗指引打开条款页看「国家/地区版本」，再点「在支持地区」或「地区不对」 |
+| 连得通吗 | 登录组 / 区域组 / 业务组 / 应用组四组域名分别探，直连与走代理各一轮 |
+| 需要单独给 agy 注入代理吗 | 用 `lsof` 看 language_server 的实际连接：全走代理端口 = 不需要；全直连 = 需要；进程没跑 = 无法判定 |
+
+命令行等价：
+
+```zsh
+zsh gproxy_doctor.sh --pretty       # 看完整报告
+zsh gproxy_doctor.sh --save         # 存一份带时间戳的快照
+```
+
+报告里的「地区」一项永远标 `user_attested_` 前缀 —— 那是你自述的结论，不是脚本测出来的。
 
 ### 查看启动日志
 

@@ -20,7 +20,7 @@ cp "$BASE/gproxy_launcher.sh" "$APP/Contents/MacOS/gproxy-launcher"
 chmod +x "$APP/Contents/MacOS/gproxy-launcher"
 
 # 2. 内嵌运行脚本（自包含分发：拷走 .app 即可用）
-for f in antigravity_proxy_launch.sh antigravity_proxy_on.sh antigravity_proxy_off.sh; do
+for f in antigravity_proxy_launch.sh antigravity_proxy_on.sh antigravity_proxy_off.sh gproxy_doctor.sh; do
   cp "$BASE/$f" "$SCRIPTS_DIR/$f"
   chmod +x "$SCRIPTS_DIR/$f"
 done

@@ -44,23 +44,38 @@ done
 [ "$LEGACY" = "1" ] && echo ""
 
 # 2. 确定端口：优先手动指定，否则读系统代理
+PROXY_SCHEME="http"
 if [ -n "$PORT" ]; then
   echo "端口来源：手动指定 ($PORT)"
 else
-  sysport=$(scutil --proxy 2>/dev/null | awk '/HTTPPort/{print $3}')
-  enable=$(scutil --proxy 2>/dev/null | awk '/HTTPEnable/{print $3}')
-  if [ "$enable" != "1" ] || [ -z "$sysport" ]; then
-    echo "系统代理当前未开启（HTTPEnable=${enable:-空}, Port=${sysport:-空}）。"
+  # 精确匹配键名：HTTPPort / SOCKSPort 前缀相同，用 /HTTPPort/ 会把两者都匹配到
+  proxy_raw=$(scutil --proxy 2>/dev/null || true)
+  pv() { print -r -- "$proxy_raw" | awk -v k="$1" '$1==k {print $3; exit}'; }
+
+  http_enable=$(pv HTTPEnable);   http_port=$(pv HTTPPort)
+  socks_enable=$(pv SOCKSEnable); socks_port=$(pv SOCKSPort)
+
+  # 先认 HTTP/HTTPS 代理，没有再认 SOCKS（只开 SOCKS 的客户端以前会被误判为「未开启」）
+  if [ "$http_enable" = "1" ] && [ -n "$http_port" ]; then
+    PORT="$http_port"
+    echo "端口来源：系统代理 HTTP ($PORT)"
+  elif [ "$socks_enable" = "1" ] && [ -n "$socks_port" ]; then
+    PORT="$socks_port"
+    PROXY_SCHEME="socks5"
+    echo "端口来源：系统代理 SOCKS ($PORT)"
+    echo "注意：仅有 SOCKS 代理时，注入的 HTTP_PROXY/HTTPS_PROXY 指向 socks5 端口。"
+    echo "      Go 程序（language_server）会把 socks5:// 当普通 HTTP 代理发 CONNECT，"
+    echo "      多数客户端在该端口同时支持 CONNECT，通常可用；若失败请在客户端开启 HTTP 代理。"
+  else
+    echo "系统代理当前未开启（HTTPEnable=${http_enable:-空} HTTPPort=${http_port:-空} SOCKSEnable=${socks_enable:-空} SOCKSPort=${socks_port:-空}）。"
     echo "请先在代理客户端里开启系统代理，或手动指定端口："
     echo "  zsh $0 <端口>      例如：zsh $0 10909"
     exit 1
   fi
-  PORT="$sysport"
-  echo "端口来源：系统代理 ($PORT)"
 fi
 
 # 3. 验证端口可用（404 = 域名可达，属正常）
-code=$(curl -x "http://127.0.0.1:$PORT" -s -o /dev/null -w '%{http_code}' --max-time 8 https://oauth2.googleapis.com/ 2>/dev/null)
+code=$(curl -x "$PROXY_SCHEME://127.0.0.1:$PORT" -s -o /dev/null -w '%{http_code}' --max-time 8 https://oauth2.googleapis.com/ 2>/dev/null)
 curl_rc=$?
 if [ "$curl_rc" -ne 0 ] || [ -z "$code" ] || [ "$code" = "000" ]; then
   echo "错误：端口 $PORT 无响应。请确认代理客户端正在运行、端口正确。"
@@ -89,7 +104,7 @@ elif pgrep -f "$LS_PATTERN" >/dev/null 2>&1; then
 fi
 
 # 5. open --env 启动：变量只进入 Antigravity 进程树，不碰全局
-proxy="http://127.0.0.1:$PORT"
+proxy="$PROXY_SCHEME://127.0.0.1:$PORT"
 if ! open --env HTTP_PROXY="$proxy" \
      --env HTTPS_PROXY="$proxy" \
      --env http_proxy="$proxy" \

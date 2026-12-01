@@ -23,8 +23,19 @@ show_error() {
   [[ -x "$UI_BIN" ]] && "$UI_BIN" --error --message "$1" >/dev/null 2>&1 || true
 }
 
-SYS_PORT=$(scutil --proxy 2>/dev/null | awk '/HTTPPort/{print $3; exit}')
-MONITOR_PROXY="http://127.0.0.1:${SYS_PORT:-10909}"
+# 读系统代理：先认 HTTP，再认 SOCKS（只开 SOCKS 的客户端也要能取到端口）。
+# 精确匹配键名，避免 HTTPPort 与 SOCKSPort 互相误匹配。
+proxy_raw=$(scutil --proxy 2>/dev/null || true)
+pv() { print -r -- "$proxy_raw" | awk -v k="$1" '$1==k {print $3; exit}' }
+HTTP_EN=$(pv HTTPEnable); HTTP_PT=$(pv HTTPPort)
+SOCKS_EN=$(pv SOCKSEnable); SOCKS_PT=$(pv SOCKSPort)
+if [ "$HTTP_EN" = "1" ] && [ -n "$HTTP_PT" ]; then
+  MONITOR_PROXY="http://127.0.0.1:$HTTP_PT"
+elif [ "$SOCKS_EN" = "1" ] && [ -n "$SOCKS_PT" ]; then
+  MONITOR_PROXY="socks5h://127.0.0.1:$SOCKS_PT"
+else
+  MONITOR_PROXY="http://127.0.0.1:10909"
+fi
 
 if ! pgrep -f '[G]ProxyUI --monitor' >/dev/null 2>&1; then
   if mkdir "$MONITOR_LOCK" 2>/dev/null; then

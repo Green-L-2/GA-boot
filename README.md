@@ -70,6 +70,37 @@ cd gproxy
 | 手动指定端口 | `zsh antigravity_proxy_on.sh 10909` |
 | 指定端口并强制重启 | `zsh antigravity_proxy_on.sh 10909 --restart` |
 | 关闭代理 | `zsh antigravity_proxy_off.sh`（等价于退出 Antigravity） |
+| 环境诊断 | 双击启动后点监控卡右上角的「诊断」按钮，或菜单栏 G →「环境诊断」 |
+
+## 环境诊断
+
+`gproxy_doctor.sh` 是只读脚本，不改系统设置、不启动 Antigravity，输出一份 JSON 报告：
+
+```zsh
+./gproxy_doctor.sh                                  # 默认：探针 + 打印 JSON
+./gproxy_doctor.sh --pretty                         # 缩进版
+./gproxy_doctor.sh --no-probe                       # 不联网，只查本地
+./gproxy_doctor.sh --save                           # 存快照到 ~/Library/Application Support/GProxy/diagnostics/
+./gproxy_doctor.sh --region supported --save        # 带上地区核对结论一起存
+```
+
+检查项：
+
+| 阶段 | 查什么 | 是否需要网络 |
+|---|---|---|
+| 环境 | Antigravity 是否安装、版本、两进程是否在跑、系统代理六键（含 SOCKS） | 否 |
+| 分流连通 | 登录组 / 区域组 / 业务组 / 应用组四组域名分别探可达性 | 是（4s/主机） |
+| 地区 | 记录你的核对结论（人工确认，不是自动判定） | 否 |
+| 代理注入 | language_server 的连接是走代理还是直连，推断是否需要单独注入 | 否（需进程在跑） |
+
+几个必须说清的地方：
+
+- **地区查不出来，只能你去核对**。Google 没有公开 API 能查账号关联地区，本脚本也不做推断。请在挂着代理的情况下用登录 Antigravity 的那个 Google 账号打开 <https://policies.google.com/terms>，看标题下方的「国家/地区版本」，然后在诊断面板里点「在支持地区」或「地区不对」。报告里记录的是**你自述的结论**（`user_attested_` 前缀），与自动测得的项分开标注。
+- **中国大陆、中国香港、中国澳门不在支持列表内**（台湾在列）。列表出处：<https://antigravity.google/docs/faq#what-is-google-antigravitys-geographical-availability>
+- 地区不对时提交更正：<https://policies.google.com/country-association-form>。审核时长 Google 未公示，社区经验值是数小时到一两天。
+- 以上面的条款页为准时，**已登录状态下显示的是账号关联地区，与代理出口 IP 无关**，挂着代理查结果一样准。
+
+退出码只表示脚本本身跑没跑成（`0` 正常、`2` 参数错），诊断结论写在 JSON 里，不影响退出码。
 
 ## 配置
 
@@ -112,6 +143,7 @@ GProxyUI.swift                  监控窗口全部源码（SwiftUI / AppKit）
 antigravity_proxy_launch.sh     桌面入口实际执行的编排脚本
 antigravity_proxy_on.sh         读端口、注入代理、启动 Antigravity、自检
 antigravity_proxy_off.sh        退出 Antigravity，清理旧版遗留的全局变量
+gproxy_doctor.sh                环境诊断（只读，输出 JSON），诊断面板的唯一逻辑层
 gproxy_launcher.sh              .app 内的启动器（自定位）
 build_gproxy_ui.sh              编译 GProxyMonitor.app
 build_launcher_app.sh           构建 / 安装 GProxyLauncher.app
@@ -127,6 +159,8 @@ make_app_icon.swift             图标绘制脚本
 - 只统计 Antigravity 进程树的流量，不含其他应用；数值是本机采样，不是运营商账单口径。
 - 「出口成功率」是出口 IP 查询的成功率，不是 Antigravity 业务请求的成功率。
 - Google API 的检查只判断域名是否可达，HTTP 404 属于可达。
+- 环境诊断的「地区」一项是人工核对后记录，不是自动检测；「是否需要单独注入代理」在进程未运行时无法判定，会显示「无法判定」而不是猜一个结果。
+- 诊断面板里的代理判定依赖 `lsof` 观察 language_server 的实际连接；系统开了代理但客户端不跟随的情况只能靠这一项发现。
 - 监控窗口关闭（点叉号或菜单栏退出）即结束监控，累计流量与统计随之清零；最小化不会。
 - 仅支持 macOS，仅支持 HTTP/HTTPS 系统代理，不处理 SOCKS 或 PAC。
 
