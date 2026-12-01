@@ -2447,7 +2447,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         // 右侧 76pt 让给关闭按钮，否则按下就被当成拖动、按钮点不动。
         let handleHeight: CGFloat = 66
         guard location.y >= size.height - handleHeight,
-              location.x < size.width - 76 else { return event }
+              location.x < size.width - 76 else {
+            // 在热区外按下 = 不是拖动。必须清掉残留起点，否则鼠标在窗口外松开
+            // 丢掉 mouseUp 之后，下一次普通的拖动事件会带着旧起点乱跳。
+            floatingDragLast = nil
+            return event
+        }
         floatingDragLast = screenPoint
         return nil
     }
