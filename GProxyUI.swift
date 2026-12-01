@@ -1699,7 +1699,7 @@ private final class RegionGuideController {
             onOpenForm: { openExternal("https://policies.google.com/country-association-form") },
             onOpenFaq: { openExternal("https://antigravity.google/docs/faq#what-is-google-antigravitys-geographical-availability") }
         )
-        let created = NSWindow(
+        let created = FloatingWindow(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 420),
             styleMask: [.borderless],
             backing: .buffered,
@@ -2073,6 +2073,19 @@ private struct DiagnosticsView: View {
     }
 }
 
+/// 无边框窗口的两个补丁：
+/// 1. canBecomeKey 默认 false，ESC(onExitCommand) 收不到键盘事件；
+/// 2. isMovableByWindowBackground 要求 hitTest 命中的视图同意「拖我等于拖窗口」，
+///    而 NSHostingView 默认返回 false，且 SwiftUI 背景会把整块内容区吃成可命中，
+///    结果就是背景拖动永远不触发 —— 用户看到的正是「窗口拖不动」。见 DraggableHostingView。
+@MainActor
+private final class FloatingWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+
+
 @MainActor
 private final class DiagnosticsWindowController {
     private var window: NSWindow?
@@ -2089,7 +2102,7 @@ private final class DiagnosticsWindowController {
             onOpenGuide: onOpenGuide
         )
         .environmentObject(model)
-        let created = NSWindow(
+        let created = FloatingWindow(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 640),
             styleMask: [.borderless],
             backing: .buffered,
@@ -2125,6 +2138,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var eventMonitor: Any?
     private var dragMouseStart: NSPoint?
     private var dragWindowOrigin: NSPoint?
+    /// 浮层窗口拖动用独立的字段，避免与主窗口那套（mouseLocation + 固定原点）互相污染
+    private var floatingDragLast: NSPoint?
     private let diagnostics = DiagnosticsModel()
     private let diagnosticsWindow = DiagnosticsWindowController()
     private let regionGuide = RegionGuideController()
@@ -2402,7 +2417,45 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
+    /// 浮层窗口（环境诊断 / 地区确认）的拖动。
+    /// isMovableByWindowBackground 在这里不生效——SwiftUI 宿主视图挡住了
+    /// hitTest 的背景判定，所以走和主窗口同一套事件监听方案。
+    private func handleFloatingDrag(_ event: NSEvent, window: NSWindow) -> NSEvent? {
+        let location = event.locationInWindow
+        let size = window.frame.size
+        // 逐帧增量必须用「屏幕坐标」算：窗口跟着光标走的时候 locationInWindow
+        // 几乎不变（光标相对窗口没动），拿它做增量会一直是 0，表现为拖一帧就停。
+        let screenPoint = window.convertPoint(toScreen: location)
+
+        // 已经在拖 -> 无论光标飞到哪都继续，否则快速拖动时会被下面的热区判定丢掉
+        if event.type != .leftMouseDown {
+            guard let last = floatingDragLast else { return event }
+            if event.type == .leftMouseDragged {
+                let origin = window.frame.origin
+                window.setFrameOrigin(NSPoint(
+                    x: origin.x + (screenPoint.x - last.x),
+                    y: origin.y + (screenPoint.y - last.y)
+                ))
+                floatingDragLast = screenPoint
+            } else {
+                floatingDragLast = nil
+            }
+            return nil
+        }
+
+        // 只有「按下」需要判定热区：顶部 header 一条（BrandMark 30 + 上内边距 18），
+        // 右侧 76pt 让给关闭按钮，否则按下就被当成拖动、按钮点不动。
+        let handleHeight: CGFloat = 66
+        guard location.y >= size.height - handleHeight,
+              location.x < size.width - 76 else { return event }
+        floatingDragLast = screenPoint
+        return nil
+    }
+
     private func handleWindowEvent(_ event: NSEvent) -> NSEvent? {
+        if let candidate = event.window, candidate is FloatingWindow {
+            return handleFloatingDrag(event, window: candidate)
+        }
         guard let window = monitorWindow, event.window === window else { return event }
         let location = event.locationInWindow
         let contentSize = window.contentView?.bounds.size ?? .zero
