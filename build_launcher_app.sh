@@ -20,9 +20,13 @@ cp "$BASE/gproxy_launcher.sh" "$APP/Contents/MacOS/gproxy-launcher"
 chmod +x "$APP/Contents/MacOS/gproxy-launcher"
 
 # 2. 内嵌运行脚本（自包含分发：拷走 .app 即可用）
+# 先清空再拷：cp 覆盖已存在的文件时会沿用目标文件的旧权限，
+# 只 chmod +x 无法纠正「上次产物是 711」这种情况，重建出来的包仍是 711。
+rm -rf "$SCRIPTS_DIR"
+mkdir -p "$SCRIPTS_DIR"
 for f in antigravity_proxy_launch.sh antigravity_proxy_on.sh antigravity_proxy_off.sh gproxy_doctor.sh gproxy_port.sh; do
   cp "$BASE/$f" "$SCRIPTS_DIR/$f"
-  chmod +x "$SCRIPTS_DIR/$f"
+  chmod 755 "$SCRIPTS_DIR/$f"
 done
 
 # 3. 监控 App 一并内嵌，使启动器在任意位置都能找到它

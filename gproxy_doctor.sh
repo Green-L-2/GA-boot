@@ -390,7 +390,7 @@ if (( DO_SAVE == 1 )); then
   snap_dir="$HOME/Library/Application Support/GProxy/diagnostics"
   # 快照里有 PID、App 路径、代理端口与逐 host 探测结果，属本机诊断数据，
   # 不需要让同机其他用户读。默认 mkdir 给的是 755。
-  mkdir -p "$snap_dir" && chmod 700 "$snap_dir" 2>/dev/null || true
+  mkdir -p "$snap_dir" && chmod 700 "$snap_dir" "${snap_dir:h}" 2>/dev/null || true
   base=$(date +%Y%m%d-%H%M%S)
   snap="$snap_dir/$base.json"
   n=2
