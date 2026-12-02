@@ -104,7 +104,7 @@ cd gproxy
 
 退出码只表示脚本本身跑没跑成（`0` 正常、`2` 参数错），诊断结论写在 JSON 里，不影响退出码。
 
-诊断快照与端口缓存都落在 `~/Library/Application Support/GProxy/` 下：`diagnostics/` 存 `--save` 的快照，`last_port.json` 存上次可用的代理端口。目录权限 `700`、文件权限 `600`，只有本用户可读写——里面虽然没有凭据，但含 App 路径与 PID，没必要给别人看。
+诊断快照与端口缓存都落在 `~/Library/Application Support/GProxy/` 下：`diagnostics/` 存 `--save` 的快照，`last_port.json` 存上次可用的代理端口。目录权限 `700`、文件权限 `600`，只有本用户可读写——里面虽然没有凭据，但含 App 路径与 PID，没必要给别人看。旧版本写过 `644` 的文件不会被自动改写；`gproxy_port.sh` 在读到权限不对的 `last_port.json` 时会顺手改回 `600`，快照则只对新建文件生效（旧快照仍是原权限，需手工 `chmod 600`）。
 
 所有会起外部进程的路径都有上限：诊断脚本 45 秒、脚本内的 `curl` 每人 4 秒、界面上读 `nettop` / `ps` / `pgrep` 各 8 秒或 5 秒。超时后连子孙进程一起收掉，不会留下孤儿进程或卡在「检查中」。
 

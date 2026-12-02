@@ -96,6 +96,11 @@ CACHE_TTL=86400
 cache_port=""
 cache_age=""
 if [[ -f "$CACHE" ]]; then
+  # 旧版本写盘时不设权限，历史文件可能还是 644。写盘路径（下面 chmod 600）只管新写的，
+  # 读的时候补一次，否则老用户手上的文件永远不会被纠正。
+  if [[ "$(stat -f '%Lp' "$CACHE" 2>/dev/null || echo '')" != "600" ]]; then
+    chmod 600 "$CACHE" 2>/dev/null || true
+  fi
   cache_parsed=$(python3 -c 'import json,sys,time
 try:
     d=json.load(open(sys.argv[1]))

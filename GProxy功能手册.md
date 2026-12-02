@@ -260,6 +260,8 @@ zsh gproxy_doctor.sh --save         # 存一份带时间戳的快照
 
 两者都只有本用户可读写。里面不含 token、邮箱、keychain 内容，只记 PID、App 路径、代理端口和各域名的探测结果。
 
+早年版本写文件时没设权限，历史文件可能还是 `644`。`last_port.json` 会被 `gproxy_port.sh` 在读取时顺手改回 `600`；诊断快照只在**新写入**时设 `600`，已有的旧快照不会自动改，需要时手工 `chmod 600 ~/Library/Application\ Support/GProxy/diagnostics/*.json`。
+
 快照文件名就是保存时间（如 `20261202-073143.json`），可以直接拿两份对比。
 
 ### 卡住的时候会发生什么
