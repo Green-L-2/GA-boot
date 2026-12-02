@@ -31,6 +31,7 @@ jobs:
           APP=GProxyLauncher.app
           test -x "$APP/Contents/MacOS/gproxy-launcher"
           test -f "$APP/Contents/Resources/scripts/antigravity_proxy_launch.sh"
+          test -f "$APP/Contents/Resources/scripts/gproxy_common.sh"
           test -d "$APP/Contents/Resources/GProxyMonitor.app"
           codesign --verify --deep --strict "$APP" || echo "ad-hoc signature, Gatekeeper will warn"
           echo "minos: $(otool -l "$APP/Contents/Resources/GProxyMonitor.app/Contents/MacOS/GProxyUI" | awk '/minos/{print $2; exit}')"

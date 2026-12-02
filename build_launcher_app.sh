@@ -24,7 +24,9 @@ chmod +x "$APP/Contents/MacOS/gproxy-launcher"
 # 只 chmod +x 无法纠正「上次产物是 711」这种情况，重建出来的包仍是 711。
 rm -rf "$SCRIPTS_DIR"
 mkdir -p "$SCRIPTS_DIR"
-for f in antigravity_proxy_launch.sh antigravity_proxy_on.sh antigravity_proxy_off.sh gproxy_doctor.sh gproxy_port.sh; do
+# gproxy_common.sh 必须在清单里：其余脚本第一件事就是 source 它，
+# 少了它打包出来的 .app 每个动作都只报一行「缺少 gproxy_common.sh」。
+for f in antigravity_proxy_launch.sh antigravity_proxy_on.sh antigravity_proxy_off.sh gproxy_doctor.sh gproxy_port.sh gproxy_common.sh; do
   cp "$BASE/$f" "$SCRIPTS_DIR/$f"
   chmod 755 "$SCRIPTS_DIR/$f"
 done

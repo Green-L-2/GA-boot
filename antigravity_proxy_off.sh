@@ -12,18 +12,19 @@ set -u
 # 以前这里写的是不带前缀的 'Antigravity.app/...'，会命中任意目录下的同名应用；
 # 现在收敛到具体那一份，避免误杀另一处安装的实例。
 # pgrep / pkill 的 -f 走扩展正则，不是字面匹配：路径里的 "." 会当通配符，
-# 带括号或方括号时整个模式会失配。口径与 antigravity_proxy_on.sh 保持一致。
-regex_escape() {
-  local s="$1" out="" ch i
-  for (( i = 1; i <= ${#s}; i++ )); do
-    ch="${s[i]}"
-    case "$ch" in
-      '\\'|'.'|'['|']'|'('|')'|'{'|'}'|'*'|'+'|'?'|'|'|'^'|'$') out="$out\\$ch" ;;
-      *) out="$out$ch" ;;
-    esac
-  done
-  print -rn -- "$out"
-}
+# 带括号或方括号时整个模式会失配。转义实现与其余脚本共用 gproxy_common.sh。
+for _common_dir in "${0:A:h}" "${GPROXY_HOME:-}"; do
+  if [[ -n "$_common_dir" && -r "$_common_dir/gproxy_common.sh" ]]; then
+    source "$_common_dir/gproxy_common.sh"
+    break
+  fi
+done
+if ! (( ${+functions[regex_escape]} )); then
+  print -u2 -- "缺少 gproxy_common.sh（应与本脚本放在同一目录）"
+  exit 1
+fi
+unset _common_dir
+
 APP_PATH="${GPROXY_ANTIGRAVITY_APP:-/Applications/Antigravity.app}"
 MAIN_PATTERN="$(regex_escape "$APP_PATH/Contents/MacOS/Antigravity")"
 LS_PATTERN="$(regex_escape "$APP_PATH/Contents/Resources/bin/language_server")"

@@ -24,23 +24,26 @@
 set -u
 zmodload zsh/datetime 2>/dev/null || true
 
-# pgrep / pkill 的 -f 走扩展正则，不是字面匹配：路径里的 "." 会当通配符，
-# 带括号或方括号时整个模式会失配，判出来的可能是「没在运行」。
-# 口径与 antigravity_proxy_on.sh 保持一致。
-regex_escape() {
-  local s="$1" out="" ch i
-  for (( i = 1; i <= ${#s}; i++ )); do
-    ch="${s[i]}"
-    case "$ch" in
-      '\\'|'.'|'['|']'|'('|')'|'{'|'}'|'*'|'+'|'?'|'|'|'^'|'$') out="$out\\$ch" ;;
-      *) out="$out$ch" ;;
-    esac
-  done
-  print -rn -- "$out"
-}
+# 共用函数（regex_escape / JSON 转义 / scutil 解析）集中在 gproxy_common.sh。
+# 找不到就直说并退出：缺了它所有 JSON 输出都会退化成非法串，静默降级更难查。
+for _common_dir in "${0:A:h}" "${GPROXY_HOME:-}"; do
+  if [[ -n "$_common_dir" && -r "$_common_dir/gproxy_common.sh" ]]; then
+    source "$_common_dir/gproxy_common.sh"
+    break
+  fi
+done
+if ! (( ${+functions[gp_read_proxy]} )); then
+  print -u2 -- "缺少 gproxy_common.sh（应与本脚本放在同一目录）"
+  exit 1
+fi
+unset _common_dir
 
 APP_PATH="${GPROXY_ANTIGRAVITY_APP:-/Applications/Antigravity.app}"
 TIMEOUT=4
+# 连接预算：TCP SYN 等待要单独设闸。本机 Google 不可达时，curl 的 4 秒全部耗在
+# "Trying 74.125.142.95:443..."（DNS 只要 0.06s），--max-time 只有到点才收手。
+# 单独限制 connect 阶段后，失败路径从 4.2s 降到 2.2s；能连通的链路不受影响。
+CONNECT_TIMEOUT="${GPROXY_CONNECT_TIMEOUT:-2}"
 DO_SAVE=0
 REGION=""
 NO_PROBE=0
@@ -69,26 +72,18 @@ if ! [[ "$TIMEOUT" =~ '^[0-9]+$' ]] || (( TIMEOUT < 1 || TIMEOUT > 30 )); then
   print -u2 -- "--timeout 必须是 1..30 的整数"; exit 2
 fi
 
+# connect 闸必须小于总闸，否则永远轮不到它，等于没设。
+if ! [[ "$CONNECT_TIMEOUT" =~ '^[0-9]+$' ]] || (( CONNECT_TIMEOUT < 1 || CONNECT_TIMEOUT > TIMEOUT )); then
+  print -u2 -- "GPROXY_CONNECT_TIMEOUT 必须是 1..$TIMEOUT 的整数（不能超过 --timeout）"; exit 2
+fi
+
 case "$REGION" in
   ""|supported|unsupported|skipped) ;;
   *) print -u2 -- "--region 只接受 supported / unsupported / skipped"; exit 2 ;;
 esac
 
 # ---------- JSON 工具 ----------
-
-json_str() {
-  local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"
-  s="${s//$'\t'/\\t}"
-  s="${s//$'\r'/\\r}"
-  print -rn -- "$s"
-}
-
-jstr()  { local v="$1"; if [[ -z "$v" ]]; then print -rn -- "null"; else print -rn -- "\"$(json_str "$v")\""; fi }
-jnum()  { local v="$1"; if [[ -z "$v" ]]; then print -rn -- "null"; else print -rn -- "$v"; fi }
-jbool() { if [[ "$1" == "1" ]]; then print -rn -- "true"; else print -rn -- "false"; fi }
+# json_str / jstr / jnum / jbool 来自 gproxy_common.sh，不在这里重复定义。
 
 # ---------- 阶段 0：环境自检（不联网） ----------
 
@@ -108,16 +103,9 @@ LS_PATTERN="$(regex_escape "$APP_PATH/Contents/Resources/bin/language_server")"
 main_pid=$(pgrep -f "$MAIN_PATTERN" 2>/dev/null | head -1 || true)
 ls_pid=$(pgrep -f "$LS_PATTERN" 2>/dev/null | head -1 || true)
 
-proxy_raw=$(scutil --proxy 2>/dev/null || true)
-pgv() { print -r -- "$proxy_raw" | awk -v k="$1" '$1==k {print $3; exit}' }
-
-http_enable=$(pgv HTTPEnable);   http_port=$(pgv HTTPPort)
-https_enable=$(pgv HTTPSEnable); https_port=$(pgv HTTPSPort)
-socks_enable=$(pgv SOCKSEnable); socks_port=$(pgv SOCKSPort)
-
-http_on=0;  [[ "$http_enable" == "1" && -n "$http_port" ]] && http_on=1
-socks_on=0; [[ "$socks_enable" == "1" && -n "$socks_port" ]] && socks_on=1
-proxy_on=0; (( http_on == 1 || socks_on == 1 )) && proxy_on=1
+# 系统代理：交给 gproxy_common.sh 统一解析（HTTP/HTTPS/SOCKS 三组、只开 SOCKS 也算开）。
+gp_read_proxy
+proxy_on=$any_proxy_on
 
 probe_proxy=""
 if (( http_on == 1 )); then probe_proxy="http://127.0.0.1:$http_port"
@@ -144,10 +132,12 @@ probe_round() {
     out="$tmpd/${prefix}__${h}"
     (
       if [[ -n "$px" ]]; then
-        curl -x "$px" -s -o /dev/null -w '%{http_code} %{time_total}' --max-time "$TIMEOUT" \
+        curl -x "$px" -s -o /dev/null -w '%{http_code} %{time_total}' \
+          --connect-timeout "$CONNECT_TIMEOUT" --max-time "$TIMEOUT" \
           "https://${h}/" >| "$out.raw" 2>/dev/null
       else
-        curl -s -o /dev/null -w '%{http_code} %{time_total}' --max-time "$TIMEOUT" \
+        curl -s -o /dev/null -w '%{http_code} %{time_total}' \
+          --connect-timeout "$CONNECT_TIMEOUT" --max-time "$TIMEOUT" \
           "https://${h}/" >| "$out.raw" 2>/dev/null
       fi
       print -r -- "$? $(head -c 64 "$out.raw" 2>/dev/null)" >| "$out"
@@ -345,6 +335,7 @@ out="$out}"
 if (( stage1_ran == 1 )); then
   out="$out,\"stage1_connectivity\":{\"elapsed_s\":$(jnum "$stage1_elapsed")"
   out="$out,\"timeout_s\":$TIMEOUT"
+  out="$out,\"connect_timeout_s\":$CONNECT_TIMEOUT"
   out="$out,\"groups\":{"
   out="$out\"login\":$(emit_group "1 2")"
   out="$out,\"region\":$(emit_group "3")"

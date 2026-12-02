@@ -39,8 +39,19 @@ DEFAULT_CANDIDATES=(7890 7891 7897 1080 1087 2080 4780 8080 8888 8889 9090 10809
 if [[ -n "${GPROXY_PORT_CANDIDATES:-}" ]]; then
   DEFAULT_CANDIDATES=(${=GPROXY_PORT_CANDIDATES})
 fi
-# GPROXY_SCUTIL_BIN 仅用于测试：把系统代理读取替换成固定输出
-SCUTIL="${GPROXY_SCUTIL_BIN:-scutil}"
+# 共用函数（JSON 转义 / scutil 解析）集中在 gproxy_common.sh。
+# 找不到就直说并退出：缺了它 JSON 会退化成非法串，界面拿不到端口只能干等。
+for _common_dir in "${0:A:h}" "${GPROXY_HOME:-}"; do
+  if [[ -n "$_common_dir" && -r "$_common_dir/gproxy_common.sh" ]]; then
+    source "$_common_dir/gproxy_common.sh"
+    break
+  fi
+done
+if ! (( ${+functions[gp_read_proxy]} )); then
+  print -u2 -- "缺少 gproxy_common.sh（应与本脚本放在同一目录）"
+  exit 1
+fi
+unset _common_dir
 
 # 帮助文本只打印文件头注释：范围必须止于最后一行注释，越过一行就会把代码当帮助打出来。
 usage() { sed -n '2,20p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//' }
@@ -65,29 +76,11 @@ if [[ -n "$MANUAL" ]] && ! [[ "$MANUAL" =~ '^[0-9]+$' ]]; then
   print -u2 -- "--port 必须是数字"; exit 2
 fi
 
-# ---------- JSON 工具 ----------
-json_str() {
-  local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"
-  s="${s//$'\t'/\\t}"
-  s="${s//$'\r'/\\r}"
-  print -rn -- "$s"
-}
-jstr()  { local v="$1"; if [[ -z "$v" ]]; then print -rn -- "null"; else print -rn -- "\"$(json_str "$v")\""; fi }
-jnum()  { local v="$1"; if [[ -z "$v" ]]; then print -rn -- "null"; else print -rn -- "$v"; fi }
-jbool() { if [[ "$1" == "1" ]]; then print -rn -- "true"; else print -rn -- "false"; fi }
-
 # ---------- 系统代理 ----------
-proxy_raw=$("$SCUTIL" --proxy 2>/dev/null || true)
-pgv() { print -r -- "$proxy_raw" | awk -v k="$1" '$1==k {print $3; exit}'; }
-http_enable=$(pgv HTTPEnable);   http_port=$(pgv HTTPPort)
-https_enable=$(pgv HTTPSEnable); https_port=$(pgv HTTPSPort)
-socks_enable=$(pgv SOCKSEnable); socks_port=$(pgv SOCKSPort)
-http_on=0;  [[ "$http_enable" == "1" && -n "$http_port" ]] && http_on=1
-socks_on=0; [[ "$socks_enable" == "1" && -n "$socks_port" ]] && socks_on=1
-sysproxy_on=0; (( http_on == 1 || socks_on == 1 )) && sysproxy_on=1
+# json_str / jstr / jnum / jbool 与 scutil 解析都在 gproxy_common.sh。
+# GPROXY_SCUTIL_BIN 测试钩子也一并搬过去，这里直接调。
+gp_read_proxy
+sysproxy_on=$any_proxy_on
 
 # ---------- 缓存（上次校验通过的端口） ----------
 # 超过 CACHE_TTL 的缓存不再采信：它只在「完整解析」里当兜底线索（本来还要重新校验），

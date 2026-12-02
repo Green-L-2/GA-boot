@@ -54,15 +54,12 @@ MONITOR_PROXY=""
 if [[ -x "$PORT_SH" ]]; then
   MONITOR_PROXY=$(json_proxy "$(zsh "$PORT_SH" --quick 2>/dev/null)")
 fi
-if [[ -z "$MONITOR_PROXY" ]]; then
-  proxy_raw=$(scutil --proxy 2>/dev/null || true)
-  pv() { print -r -- "$proxy_raw" | awk -v k="$1" '$1==k {print $3; exit}' }
-  HTTP_EN=$(pv HTTPEnable); HTTP_PT=$(pv HTTPPort)
-  SOCKS_EN=$(pv SOCKSEnable); SOCKS_PT=$(pv SOCKSPort)
-  if [ "$HTTP_EN" = "1" ] && [ -n "$HTTP_PT" ]; then
-    MONITOR_PROXY="http://127.0.0.1:$HTTP_PT"
-  elif [ "$SOCKS_EN" = "1" ] && [ -n "$SOCKS_PT" ]; then
-    MONITOR_PROXY="socks5h://127.0.0.1:$SOCKS_PT"
+if [[ -z "$MONITOR_PROXY" ]] && source "$BASE/gproxy_common.sh" 2>/dev/null; then
+  gp_read_proxy
+  if (( http_on == 1 )); then
+    MONITOR_PROXY="http://127.0.0.1:$http_port"
+  elif (( socks_on == 1 )); then
+    MONITOR_PROXY="socks5h://127.0.0.1:$socks_port"
   fi
 fi
 # 仍然取不到就给一个占位值：界面拿到它时 proxyAvailable 是 false，

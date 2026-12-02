@@ -33,18 +33,20 @@ set -u
 #   'Antigravity.app' 里的 '.' 会当通配符，也能匹配 AntigravityXapp；
 #   路径里带 '(' '[' '+' 时（例如 /Users/x/App (beta)/Antigravity.app）整个模式失配，
 #   结果是「正在运行也说没运行」，on.sh 会重复拉起、off.sh 说没在运行直接跳过。
-# 逐字符转义正则元字符，其余脚本共用同一份实现。
-regex_escape() {
-  local s="$1" out="" ch i
-  for (( i = 1; i <= ${#s}; i++ )); do
-    ch="${s[i]}"
-    case "$ch" in
-      '\\'|'.'|'['|']'|'('|')'|'{'|'}'|'*'|'+'|'?'|'|'|'^'|'$') out="$out\\$ch" ;;
-      *) out="$out$ch" ;;
-    esac
-  done
-  print -rn -- "$out"
-}
+# 转义实现与其余脚本共用同一份：gproxy_common.sh。
+# 共用函数（regex_escape / JSON 转义 / scutil 解析）集中在 gproxy_common.sh。
+# 缺了它父进程只会看到一行中文报错，而不是半截 JSON。
+for _common_dir in "${0:A:h}" "${GPROXY_HOME:-}"; do
+  if [[ -n "$_common_dir" && -r "$_common_dir/gproxy_common.sh" ]]; then
+    source "$_common_dir/gproxy_common.sh"
+    break
+  fi
+done
+if ! (( ${+functions[gp_read_proxy]} )); then
+  print -u2 -- "缺少 gproxy_common.sh（应与本脚本放在同一目录）"
+  exit 1
+fi
+unset _common_dir
 
 APP_PATH="${GPROXY_ANTIGRAVITY_APP:-/Applications/Antigravity.app}"
 MAIN_PATTERN="$(regex_escape "$APP_PATH/Contents/MacOS/Antigravity")"
@@ -84,42 +86,31 @@ log() {
   if (( JSON == 1 )); then MSGS+=("$1"); else print -r -- "$1"; fi
 }
 
-json_escape() {
-  local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"
-  s="${s//$'\t'/\\t}"
-  print -rn -- "$s"
-}
-
-# 空值输出 JSON null（不加引号），有值原样输出
-jnum() {
-  if [ -z "$1" ]; then print -rn -- "null"; else print -rn -- "$1"; fi
-}
+# JSON 转义与 jnum 来自 gproxy_common.sh。原先这里的 json_escape 少了 \r，
+# 提示文本里一旦带回车就会输出非法 JSON，四处抄写导致修一处漏一处。
 
 emit_json() {   # status stage message
   # 注意：status/stage 是 zsh 的特殊只读参数，必须换名
   local jstatus="$1" jstage="$2" jmessage="$3" first=1 m
   (( JSON == 1 )) || return 0
-  print -rn -- "{\"status\":\"$(json_escape "$jstatus")\""
-  print -rn -- ",\"stage\":\"$(json_escape "$jstage")\""
-  print -rn -- ",\"message\":\"$(json_escape "$jmessage")\""
+  print -rn -- "{\"status\":\"$(json_str "$jstatus")\""
+  print -rn -- ",\"stage\":\"$(json_str "$jstage")\""
+  print -rn -- ",\"message\":\"$(json_str "$jmessage")\""
   print -rn -- ",\"port\":$(jnum "$PORT")"
-  print -rn -- ",\"port_source\":\"$(json_escape "$PORT_SOURCE")\""
-  print -rn -- ",\"proxy\":\"$(json_escape "${PROXY_URL:-}")\""
-  print -rn -- ",\"restarted\":$( (( RESTART == 1 )) && print true || print false )"
-  print -rn -- ",\"legacy_cleaned\":$( (( LEGACY_CLEANED == 1 )) && print true || print false )"
-  print -rn -- ",\"selfcheck\":{\"ran\":$( (( SELF_RAN == 1 )) && print true || print false )"
+  print -rn -- ",\"port_source\":\"$(json_str "$PORT_SOURCE")\""
+  print -rn -- ",\"proxy\":\"$(json_str "${PROXY_URL:-}")\""
+  print -rn -- ",\"restarted\":$(jbool "$RESTART")"
+  print -rn -- ",\"legacy_cleaned\":$(jbool "$LEGACY_CLEANED")"
+  print -rn -- ",\"selfcheck\":{\"ran\":$(jbool "$SELF_RAN")"
   print -rn -- ",\"language_server_pid\":$(jnum "$SELF_PID")"
   print -rn -- ",\"connections_via_proxy\":$SELF_VIA"
   print -rn -- ",\"connections_direct\":$SELF_DIRECT"
-  print -rn -- ",\"pass\":$( (( SELF_PASS == 1 )) && print true || print false )}"
+  print -rn -- ",\"pass\":$(jbool "$SELF_PASS")}"
   print -rn -- ",\"messages\":["
   for m in "${MSGS[@]}"; do
     (( first == 1 )) || print -rn -- ","
     first=0
-    print -rn -- "\"$(json_escape "$m")\""
+    print -rn -- "\"$(json_str "$m")\""
   done
   print -rn -- "]"
   print -r -- "}"
@@ -169,11 +160,9 @@ if [ -n "$PORT" ]; then
   PORT_SOURCE="manual"
   log "端口来源：手动指定 ($PORT)"
 else
-  proxy_raw=$(scutil --proxy 2>/dev/null || true)
-  pv() { print -r -- "$proxy_raw" | awk -v k="$1" '$1==k {print $3; exit}'; }
-
-  http_enable=$(pv HTTPEnable);   http_port=$(pv HTTPPort)
-  socks_enable=$(pv SOCKSEnable); socks_port=$(pv SOCKSPort)
+  # 系统代理统一由 gproxy_common.sh 解析：HTTP/HTTPS/SOCKS 三组一次读全，
+  # 只开 SOCKS 的客户端不会被误判成「未开启」。
+  gp_read_proxy
 
   # 先认 HTTP/HTTPS 代理，没有再认 SOCKS（只开 SOCKS 的客户端以前会被误判为「未开启」）
   if [ "$http_enable" = "1" ] && [ -n "$http_port" ]; then

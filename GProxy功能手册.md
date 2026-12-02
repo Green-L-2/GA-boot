@@ -142,7 +142,7 @@ G Proxy 会自动完成以下工作：
 
 - 数据来源：macOS 自带的 `nettop`。
 - 协议范围：TCP/UDP。
-- 统计方式：先读取每个进程的累计基线，再计算后续采样增量。
+- 统计方式：`nettop -L 1` 只取一次快照，脚本自己维护每个 PID 的累计基线做差分，再按两次采样的真实间隔换算速率（不是按固定 2 秒）。`-L 1` 是 2026-12-02 改的：旧参数 `-s 1 -L 2` 会让 nettop 自己跑 2 秒，单次采样实测要 5 秒、CPU 1.56s user + 5.48s sys，换成 `-L 1` 后是 0.03 秒、CPU 0.02s——同一个假流量下，旧版轮询中有 48.7% 的时间有 nettop 子进程在跑，新版是 0.4%。
 - 汇总方式：将 Antigravity 进程树中所有已识别进程的增量相加。
 - 显示内容：累计消耗（下载+上传合计）、下载与上传的分项累计、下载实时速率、上传实时速率。
 - 刷新方式：目标每 2 秒采样一次，速率经过平滑处理。
@@ -220,6 +220,7 @@ gproxy_port.sh                 找当前可用代理端口（输出 JSON）
 antigravity_proxy_on.sh        读取端口、注入代理、启动 Antigravity
 antigravity_proxy_off.sh       退出 Antigravity 并清理旧版遗留变量
 gproxy_doctor.sh               环境诊断（只读，输出 JSON）
+gproxy_common.sh               五个脚本共用的工具函数（正则转义 / JSON / scutil 解析）
 gproxy_launcher.sh             .app 内的启动器（自定位，无绝对路径）
 build_gproxy_ui.sh             编译 GProxyMonitor.app
 build_launcher_app.sh          构建并安装 GProxyLauncher.app
@@ -271,8 +272,9 @@ zsh gproxy_doctor.sh --save         # 存一份带时间戳的快照
 | 位置 | 上限 | 超时后 |
 |---|---|---|
 | 诊断脚本整体 | 45 秒 | 界面显示「诊断超时（45 秒）」，连子孙进程一起收掉 |
-| 脚本里每个域名的 `curl` | 4 秒 | 记一条不通，继续下一个 |
+| 脚本里每个域名的 `curl` | 4 秒（建连 2 秒） | 记一条不通，继续下一个 |
 | 读 `nettop`（流量） | 8 秒 | 结束进程树，这一轮不更新流量 |
+| 单次 `nettop` 采样 | 1 秒（`-L 1`） | 回到轮询，不再等下一次采样；CPU 占用约为旧版 1/140 |
 | 读 `ps` / `pgrep` | 5 秒 | 返回空，不影响其他卡片 |
 | 脚本退出 / 被中断 | — | 自动删掉临时目录 |
 

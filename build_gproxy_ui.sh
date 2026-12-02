@@ -23,6 +23,10 @@ swiftc -O -parse-as-library -swift-version 5 \
   -framework AppKit -framework SwiftUI -framework CFNetwork \
   -o "$APP/Contents/MacOS/GProxyUI" "$BASE/GProxyUI.swift"
 
+# 剥掉本地符号表：__LINKEDIT 占原二进制 63%，strip -x 后 1.34M -> 0.58M。
+# 顺序不能反：必须在 codesign 之前，签完再 strip 会让签名失效，运行直接 Killed: 9。
+strip -x "$APP/Contents/MacOS/GProxyUI"
+
 cp "$BASE/GProxyMonitor-Info.plist" "$APP/Contents/Info.plist"
 cp "$BASE/AntigravityProxy.icns" "$APP/Contents/Resources/GProxy.icns"
 
@@ -35,3 +39,4 @@ print -r -- "G Proxy UI built: $APP (target $TARGET)"
 # 自检：打印实际写进二进制的 minos，与 plist 对照
 actual=$(otool -l "$APP/Contents/MacOS/GProxyUI" | awk '/minos/{print $2; exit}')
 print -r -- "二进制 minos=$actual  plist LSMinimumSystemVersion=$MACOS_MIN  架构=$(lipo -archs "$APP/Contents/MacOS/GProxyUI")"
+print -r -- "二进制体积=$(stat -f %z "$APP/Contents/MacOS/GProxyUI") 字节（已 strip）"

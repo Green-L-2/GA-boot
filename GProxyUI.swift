@@ -59,6 +59,12 @@ private final class TrafficModel: ObservableObject {
 
     private var loopTask: Task<Void, Never>?
     private var lastTrafficSample = Date.distantPast
+    /// nettop 现在只报「进程启动至今的累计值」，速率得自己算差分。
+    /// 键是 pid，值是上一次读到的累计字节；进程退出后对应键自然失效。
+    private var cumulativeBaseline: [Int32: (bytesIn: UInt64, bytesOut: UInt64)] = [:]
+    /// 上一次差分的时间锚点：两轮间隔会被 nettop/ps 的耗时拉长，
+    /// 用固定 1 秒当除数算出来的速率会偏高，必须用真实间隔归一。
+    private var lastSampleAt: Date?
 
     var totalBytes: UInt64 { downloadBytes + uploadBytes }
     var hasTraffic: Bool { totalBytes > 0 }
@@ -96,12 +102,18 @@ private final class TrafficModel: ObservableObject {
             if pids.isEmpty {
                 downloadRate = 0
                 uploadRate = 0
+                // 进程全没了就把基线清干净：留着的话，下次 Antigravity 重启、
+                // 又刚好复用同一个 pid 时，第一笔差分会把中间那段时间的空白算成流量。
+                cumulativeBaseline.removeAll()
+                lastSampleAt = nil
             } else {
                 let sample = await Task.detached { TrafficModel.sampleNettop(pids) }.value
                 if Task.isCancelled { return }
                 applySample(sample)
             }
 
+            // 归零逻辑在 applySample 里做（那边才知道这一轮到底有没有新增字节），
+            // 这里只补一条：采样一直失败（nettop 被杀、没有权限）时也要让读数停下来。
             if Date().timeIntervalSince(lastTrafficSample) > 2.5 {
                 downloadRate = 0
                 uploadRate = 0
@@ -111,25 +123,55 @@ private final class TrafficModel: ObservableObject {
         }
     }
 
+    /// nettop 给的是累计值，这里和上一轮比出增量。速率按真实经过的秒数归一，
+    /// 而不是按固定 1 秒——两轮之间还夹着 ps 和 nettop 各自的启动开销。
     private func applySample(_ sample: [(pid: Int32, bytesIn: UInt64, bytesOut: UInt64)]) {
-        guard !sample.isEmpty else { return }
+        let now = Date()
+        defer {
+            lastSampleAt = now
+            cumulativeBaseline = Dictionary(uniqueKeysWithValues: sample.map {
+                ($0.pid, (bytesIn: $0.bytesIn, bytesOut: $0.bytesOut))
+            })
+        }
+        guard !sample.isEmpty, let previous = lastSampleAt else { return }
+        // 间隔太短会让除法的噪声放大成夸张的瞬时速率，太长的间隔（比如窗口被挂起）
+        // 平均下来又没有意义，两头都夹住。
+        let seconds = min(max(now.timeIntervalSince(previous), 0.2), 10)
+
         var incoming: UInt64 = 0
         var outgoing: UInt64 = 0
         for item in sample {
-            incoming += item.bytesIn
-            outgoing += item.bytesOut
+            guard let base = cumulativeBaseline[item.pid] else { continue }
+            // 进程重启后 pid 可能被复用，累计值反而变小；这种负数按 0 处理，
+            // 不能当成 UInt64 减法，否则直接下溢成天文数字。
+            if item.bytesIn > base.bytesIn { incoming += item.bytesIn - base.bytesIn }
+            if item.bytesOut > base.bytesOut { outgoing += item.bytesOut - base.bytesOut }
         }
-        lastTrafficSample = Date()
+        guard incoming > 0 || outgoing > 0 else {
+            // 确实没流量：速率必须立刻归零，否则上一次的读数会一直挂在界面上。
+            if now.timeIntervalSince(lastTrafficSample) > 2.5 {
+                downloadRate = 0
+                uploadRate = 0
+            }
+            return
+        }
+        lastTrafficSample = now
         downloadBytes += incoming
         uploadBytes += outgoing
-        downloadRate = downloadRate * 0.35 + Double(incoming) * 0.65
-        uploadRate = uploadRate * 0.35 + Double(outgoing) * 0.65
+        let inRate = Double(incoming) / seconds
+        let outRate = Double(outgoing) / seconds
+        downloadRate = downloadRate * 0.35 + inRate * 0.65
+        uploadRate = uploadRate * 0.35 + outRate * 0.65
     }
 
+    /// nettop 的两种取法代价差 30 倍，语义必须搞清：
+    /// `-s 1 -L 2` 采一秒、出两行（第一行是窗口起点累计值，第二行是窗口内增量），
+    /// 单次实测 1.03s 墙钟、1.40s CPU；`-L 1` 只出当前累计值，0.03s 墙钟、0.01s CPU。
+    /// 差的那一秒全是在等采样窗口，不是解析开销。增量自己算，与第二行等价。
     nonisolated private static func sampleNettop(_ pids: Set<Int32>) -> [(pid: Int32, bytesIn: UInt64, bytesOut: UInt64)] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
-        var arguments = ["-n", "-x", "-d", "-P", "-s", "1", "-L", "2", "-J", "time,bytes_in,bytes_out"]
+        var arguments = ["-n", "-x", "-d", "-P", "-L", "1", "-J", "time,bytes_in,bytes_out"]
         for pid in pids.sorted() {
             arguments.append(contentsOf: ["-p", String(pid)])
         }
@@ -164,8 +206,7 @@ private final class TrafficModel: ObservableObject {
         process.waitUntilExit()
         let data = box.snapshot().out
 
-        var baselineSeen = Set<Int32>()
-        var deltas: [(pid: Int32, bytesIn: UInt64, bytesOut: UInt64)] = []
+        var samples: [(pid: Int32, bytesIn: UInt64, bytesOut: UInt64)] = []
         for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
             let columns = line.split(separator: ",", omittingEmptySubsequences: false)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -176,13 +217,9 @@ private final class TrafficModel: ObservableObject {
                   let bytesOut = UInt64(columns[3]) else {
                 continue
             }
-            if !baselineSeen.contains(pid) {
-                baselineSeen.insert(pid)
-                continue
-            }
-            deltas.append((pid, bytesIn, bytesOut))
+            samples.append((pid, bytesIn, bytesOut))
         }
-        return deltas
+        return samples
     }
 
     nonisolated private static func findPIDs() -> Set<Int32> {

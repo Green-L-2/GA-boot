@@ -106,7 +106,7 @@ cd gproxy
 
 诊断快照与端口缓存都落在 `~/Library/Application Support/GProxy/` 下：`diagnostics/` 存 `--save` 的快照，`last_port.json` 存上次可用的代理端口。目录权限 `700`、文件权限 `600`，只有本用户可读写——里面虽然没有凭据，但含 App 路径与 PID，没必要给别人看。旧版本写过 `644` 的文件不会被自动改写；`gproxy_port.sh` 在读到权限不对的 `last_port.json` 时会顺手改回 `600`，快照则只对新建文件生效（旧快照仍是原权限，需手工 `chmod 600`）。
 
-所有会起外部进程的路径都有上限：诊断脚本 45 秒、脚本内的 `curl` 每人 4 秒、界面上读 `nettop` / `ps` / `pgrep` 各 8 秒或 5 秒。超时后连子孙进程一起收掉，不会留下孤儿进程或卡在「检查中」。
+所有会起外部进程的路径都有上限：诊断脚本 45 秒、脚本内的 `curl` 每人 4 秒（其中建立连接最多 2 秒，可用 `GPROXY_CONNECT_TIMEOUT` 调）、界面上读 `nettop` / `ps` / `pgrep` 各 8 秒或 5 秒。超时后连子孙进程一起收掉，不会留下孤儿进程或卡在「检查中」。
 
 ## 配置
 
@@ -119,6 +119,8 @@ cd gproxy
 | `GPROXY_ON` | 覆盖 `antigravity_proxy_on.sh` 路径 | 同上 |
 | `GPROXY_DOCTOR` | 覆盖 `gproxy_doctor.sh` 路径 | 同上 |
 | `ANTIGRAVITY_PROXY_LOG` | 启动日志路径 | `/tmp/antigravity_proxy_launch.log` |
+| `GPROXY_CONNECT_TIMEOUT` | `gproxy_doctor.sh` 每个 `curl` 的建连超时（秒，1 到整体超时之间） | `2` |
+| `GPROXY_SCUTIL_BIN` | 替换 `scutil` 命令，仅供测试 | 系统 `scutil` |
 | `ARCH` | 构建目标架构 | `arm64` |
 | `MACOS_MIN` | 构建的最低系统版本 | `13.0` |
 
@@ -134,6 +136,8 @@ cd gproxy
 ```
 
 `build_launcher_app.sh` 产出的 `GProxyLauncher.app` 是**自包含**的：脚本和监控 App 都在 `Contents/Resources/` 里，拷给别人不需要源码目录。
+
+`build_gproxy_ui.sh` 在签名前会跑一次 `strip -x`，二进制 1.34 MB → 575 KB（`__LINKEDIT` 占原体积 63%，主要是本地符号表）。顺序不能反：签完再 strip 会让签名失效，运行直接 `Killed: 9`。
 
 ### Intel Mac
 
@@ -154,6 +158,7 @@ antigravity_proxy_on.sh         读端口、注入代理、启动 Antigravity、
 antigravity_proxy_off.sh        退出 Antigravity，清理旧版遗留的全局变量
 gproxy_port.sh                  找当前可用的代理端口（输出 JSON），监控卡的端口来源
 gproxy_doctor.sh                环境诊断（只读，输出 JSON），诊断面板的唯一逻辑层
+gproxy_common.sh                五个脚本共用的工具函数（正则转义 / JSON / scutil 解析）
 gproxy_launcher.sh              .app 内的启动器（自定位）
 build_gproxy_ui.sh              编译 GProxyMonitor.app
 build_launcher_app.sh           构建 / 安装 GProxyLauncher.app
