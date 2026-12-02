@@ -1,12 +1,12 @@
-# G Proxy
+# GA Boot
 
 一个 macOS 小工具：**先带上代理，再启动 Antigravity，并顺手看一眼链路状态。**
 
-直接从 Dock 或启动台点开 Antigravity，进程是直连的 —— 在国内环境下通常表现为登录超时或一直转圈。想让 Antigravity 走代理，必须在这个进程启动的那一刻把 `HTTP_PROXY` / `HTTPS_PROXY` 注进它的环境变量。G Proxy 把这件事收敛成一次双击。
+直接从 Dock 或启动台点开 Antigravity，进程是直连的 —— 在国内环境下通常表现为登录超时或一直转圈。想让 Antigravity 走代理，必须在这个进程启动的那一刻把 `HTTP_PROXY` / `HTTPS_PROXY` 注进它的环境变量。GA Boot 把这件事收敛成一次双击。
 
 ## 它做什么
 
-双击桌面上的「Antigravity 代理启动」后：
+双击桌面上的「GA Boot」后：
 
 1. 弹出监控窗口，窗口自己去找当前可用的代理端口（`gproxy_port.sh`：先读系统代理的 HTTP/SOCKS，再查上次可用的缓存，最后并行扫描常见端口，每个候选都拿 `oauth2.googleapis.com` 真连一次才算数）。
 2. 端口确认可用后，通过 `open --env` 把代理变量**只注入 Antigravity 的进程树**，不写 `launchctl` 全局环境。
@@ -44,34 +44,34 @@ xcode-select --install
 ```
 
 ```zsh
-git clone https://github.com/<your-name>/gproxy.git
-cd gproxy
+git clone https://github.com/<your-name>/ga-boot.git
+cd ga-boot
 ./build_gproxy_ui.sh                 # 编译监控窗口
 ./build_launcher_app.sh --install    # 构建启动器并安装到桌面
 ```
 
-装好后桌面会出现「Antigravity 代理启动.app」。
+装好后桌面会出现「GA Boot.app」。
 
 ### 方式二：直接用 Release 里的 .app
 
-下载 `GProxyLauncher.zip`，解压出 `GProxyLauncher.app`，拖到「应用程序」（可改名为「Antigravity 代理启动」）。它是自包含的，脚本和监控 App 都在包内，不需要源码目录。
+下载 `GABoot.zip`，解压出 `GA Boot.app`，拖到「应用程序」。它是自包含的，脚本和监控 App 都在包内，不需要源码目录。
 
 首次打开会被 Gatekeeper 拦下（本项目用 ad-hoc 签名，没有 Apple 开发者证书），需要：
 
 - 右键点击 → 「打开」→ 再点「打开」；或
-- `xattr -dr com.apple.quarantine /Applications/GProxyLauncher.app`
+- `xattr -dr com.apple.quarantine "/Applications/GA Boot.app"`
 
 ## 使用
 
 | 场景 | 操作 |
 |---|---|
-| 日常启动 | 双击「Antigravity 代理启动」 |
+| 日常启动 | 双击「GA Boot」 |
 | Antigravity 已在运行 | 双击后会询问是否重启；选「重启」才会带上代理 |
 | 系统代理未开启 | 窗口照常打开，按钮下方提示「没有检测到可用代理：系统代理未开启」，开好代理再点重试 |
 | 手动指定端口 | `zsh antigravity_proxy_on.sh 10909` |
 | 指定端口并强制重启 | `zsh antigravity_proxy_on.sh 10909 --restart` |
 | 关闭代理 | `zsh antigravity_proxy_off.sh`（等价于退出 Antigravity） |
-| 环境诊断 | 双击启动后点监控卡右上角的「诊断」按钮，或菜单栏 G →「环境诊断」 |
+| 环境诊断 | 双击启动后点监控卡右上角的心电图按钮，或菜单栏 G →「环境诊断」 |
 | 代理没开就先打开了窗口 | 开好代理后点监控卡里的「启动 Antigravity」，或菜单栏 G →「启动 Antigravity」（⌘R） |
 
 ## 环境诊断
@@ -82,7 +82,7 @@ cd gproxy
 ./gproxy_doctor.sh                                  # 默认：探针 + 打印 JSON
 ./gproxy_doctor.sh --pretty                         # 缩进版
 ./gproxy_doctor.sh --no-probe                       # 不联网，只查本地
-./gproxy_doctor.sh --save                           # 存快照到 ~/Library/Application Support/GProxy/diagnostics/
+./gproxy_doctor.sh --save                           # 存快照到 ~/Library/Application Support/GA Boot/diagnostics/
 ./gproxy_doctor.sh --region supported --save        # 带上地区核对结论一起存
 ```
 
@@ -104,7 +104,7 @@ cd gproxy
 
 退出码只表示脚本本身跑没跑成（`0` 正常、`2` 参数错），诊断结论写在 JSON 里，不影响退出码。
 
-诊断快照与端口缓存都落在 `~/Library/Application Support/GProxy/` 下：`diagnostics/` 存 `--save` 的快照，`last_port.json` 存上次可用的代理端口。目录权限 `700`、文件权限 `600`，只有本用户可读写——里面虽然没有凭据，但含 App 路径与 PID，没必要给别人看。旧版本写过 `644` 的文件不会被自动改写；`gproxy_port.sh` 在读到权限不对的 `last_port.json` 时会顺手改回 `600`，快照则只对新建文件生效（旧快照仍是原权限，需手工 `chmod 600`）。
+诊断快照与端口缓存都落在 `~/Library/Application Support/GA Boot/` 下：`diagnostics/` 存 `--save` 的快照，`last_port.json` 存上次可用的代理端口。目录权限 `700`、文件权限 `600`，只有本用户可读写——里面虽然没有凭据，但含 App 路径与 PID，没必要给别人看。旧版本写过 `644` 的文件不会被自动改写；`gproxy_port.sh` 在读到权限不对的 `last_port.json` 时会顺手改回 `600`，快照则只对新建文件生效（旧快照仍是原权限，需手工 `chmod 600`）。
 
 所有会起外部进程的路径都有上限：诊断脚本 45 秒、脚本内的 `curl` 每人 4 秒（其中建立连接最多 2 秒，可用 `GPROXY_CONNECT_TIMEOUT` 调）、界面上读 `nettop` / `ps` / `pgrep` 各 8 秒或 5 秒。超时后连子孙进程一起收掉，不会留下孤儿进程或卡在「检查中」。
 
@@ -131,11 +131,11 @@ cd gproxy
 ```zsh
 ./build_app_icon.sh              # 生成 .icns（改了 make_app_icon.swift 才需要跑）
 ./build_gproxy_ui.sh             # 编译 GProxyMonitor.app
-./build_launcher_app.sh          # 构建 GProxyLauncher.app（内嵌脚本与监控 App）
+./build_launcher_app.sh          # 构建 GA Boot.app（内嵌脚本与监控 App）
 ./build_launcher_app.sh --install  # 同时安装到桌面
 ```
 
-`build_launcher_app.sh` 产出的 `GProxyLauncher.app` 是**自包含**的：脚本和监控 App 都在 `Contents/Resources/` 里，拷给别人不需要源码目录。
+`build_launcher_app.sh` 产出的 `GA Boot.app` 是**自包含**的：脚本和监控 App 都在 `Contents/Resources/` 里，拷给别人不需要源码目录。
 
 `build_gproxy_ui.sh` 在签名前会跑一次 `strip -x`，二进制 1.34 MB → 575 KB（`__LINKEDIT` 占原体积 63%，主要是本地符号表）。顺序不能反：签完再 strip 会让签名失效，运行直接 `Killed: 9`。
 
@@ -161,12 +161,12 @@ gproxy_doctor.sh                环境诊断（只读，输出 JSON），诊断�
 gproxy_common.sh                五个脚本共用的工具函数（正则转义 / JSON / scutil 解析）
 gproxy_launcher.sh              .app 内的启动器（自定位）
 build_gproxy_ui.sh              编译 GProxyMonitor.app
-build_launcher_app.sh           构建 / 安装 GProxyLauncher.app
+build_launcher_app.sh           构建 / 安装 GA Boot.app
 build_app_icon.sh               生成应用图标
 make_app_icon.swift             图标绘制脚本
 ```
 
-构建产物 `GProxyMonitor.app` / `GProxyLauncher.app` 不入库，用上面的脚本生成。
+构建产物 `GProxyMonitor.app` / `GA Boot.app` 不入库，用上面的脚本生成。
 
 ## 已知限制
 

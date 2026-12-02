@@ -1,5 +1,5 @@
 #!/bin/zsh
-# gproxy_doctor.sh — G Proxy 诊断脚本
+# gproxy_doctor.sh — GA Boot 环境检测脚本
 #
 # 唯一职责：把「Antigravity 能不能用」拆成可分别验证的检查项，输出 JSON。
 # 只读不写：不修改系统设置、不启动 Antigravity、不读 keychain。
@@ -378,7 +378,8 @@ fi
 # ---------- 快照 ----------
 
 if (( DO_SAVE == 1 )); then
-  snap_dir="$HOME/Library/Application Support/GProxy/diagnostics"
+  # 状态目录统一由 gproxy_common.sh 决定（产品改名后跟着变，并自动迁移老目录）
+  snap_dir="$(gp_state_root_ready)/diagnostics"
   # 快照里有 PID、App 路径、代理端口与逐 host 探测结果，属本机诊断数据，
   # 不需要让同机其他用户读。默认 mkdir 给的是 755。
   mkdir -p "$snap_dir" && chmod 700 "$snap_dir" "${snap_dir:h}" 2>/dev/null || true

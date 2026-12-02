@@ -28,7 +28,7 @@ jobs:
       - name: Verify bundle is self-contained
         run: |
           set -e
-          APP=GProxyLauncher.app
+          APP="GA Boot.app"
           test -x "$APP/Contents/MacOS/gproxy-launcher"
           test -f "$APP/Contents/Resources/scripts/antigravity_proxy_launch.sh"
           test -f "$APP/Contents/Resources/scripts/gproxy_common.sh"
@@ -37,15 +37,15 @@ jobs:
           echo "minos: $(otool -l "$APP/Contents/Resources/GProxyMonitor.app/Contents/MacOS/GProxyUI" | awk '/minos/{print $2; exit}')"
 
       - name: Package
-        run: ditto -c -k --sequesterRsrc --keepParent GProxyLauncher.app GProxyLauncher.zip
+        run: ditto -c -k --sequesterRsrc --keepParent "GA Boot.app" GABoot.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: GProxyLauncher-arm64
-          path: GProxyLauncher.zip
+          name: GABoot-arm64
+          path: GABoot.zip
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: GProxyLauncher.zip
+          files: GABoot.zip

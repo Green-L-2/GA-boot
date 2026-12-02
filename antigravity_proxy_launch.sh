@@ -33,7 +33,7 @@ if pgrep -f '[G]ProxyUI --monitor' >/dev/null 2>&1; then
 fi
 
 if [[ ! -x "$UI_BIN" ]]; then
-  show_error "G Proxy 界面组件缺失，请运行 build_gproxy_ui.sh 重新构建。"
+  show_error "GA Boot 界面组件缺失，请运行 build_gproxy_ui.sh 重新构建。"
   exit 1
 fi
 
@@ -84,7 +84,7 @@ fi
 print -r -- "$$" > "$MONITOR_LOCK/pid" 2>/dev/null || true
 trap 'rm -rf "$MONITOR_LOCK" 2>/dev/null || true' EXIT
 if ! open -n "$UI_APP" --args --monitor --proxy "$MONITOR_PROXY" --interval 2 --auto-launch >/dev/null 2>&1; then
-  show_error "未能打开 G Proxy 监控卡片，请检查 GProxyMonitor.app 是否完整。"
+  show_error "未能打开 GA Boot 监控卡片，请检查 GProxyMonitor.app 是否完整。"
   exit 1
 fi
 rm -rf "$MONITOR_LOCK" 2>/dev/null || true

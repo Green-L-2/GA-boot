@@ -56,6 +56,47 @@ jnum()  { local v="$1"; if [[ -z "$v" ]]; then print -rn -- "null"; else print -
 jbool() { if [[ "${1:-0}" == "1" ]]; then print -rn -- "true"; else print -rn -- "false"; fi }
 
 # ---------------------------------------------------------------------------
+# 状态目录
+# 快照与端口缓存都落在 ~/Library/Application Support/<产品名>/ 下。
+# 产品更名（G Proxy → GA Boot）时目录名跟着变，所以这里集中一处，
+# 并附带一次性迁移：老目录还在、新目录还没有时，整体搬过去。
+# 用 mv 而不是 cp：同一卷内是原子改名，权限与时间戳原样保留；
+# 竞争时后到的一方看不到老目录，自然跳过，不需要加锁。
+# ---------------------------------------------------------------------------
+GP_STATE_DIR_NAME="GA Boot"
+GP_STATE_DIR_LEGACY="GProxy"
+
+# 状态根目录。GPROXY_STATE_DIR 可整体覆盖（测试与高级用户用），
+# 覆盖时不迁移，因为调用方已经明确指定了位置。
+gp_state_root() {
+  if [[ -n "${GPROXY_STATE_DIR:-}" ]]; then
+    print -rn -- "${GPROXY_STATE_DIR}"
+    return
+  fi
+  local base="$HOME/Library/Application Support"
+  local new="$base/$GP_STATE_DIR_NAME"
+  local old="$base/$GP_STATE_DIR_LEGACY"
+  if [[ -d "$old" && ! -e "$new" ]]; then
+    local parent="$base"
+    [[ -d "$parent" ]] || mkdir -p "$parent" 2>/dev/null || true
+    # 迁移失败不是致命错误：新目录建不出来时下面的 mkdir -p 会再报一次，
+    # 但绝不能因为迁移失败就让脚本整体退出——数据还在老位置，只是没搬成功。
+    if mv "$old" "$new" 2>/dev/null; then
+      chmod 700 "$new" 2>/dev/null || true
+    fi
+  fi
+  print -rn -- "$new"
+}
+
+# 确保状态根目录存在且权限收紧，打印它的路径
+gp_state_root_ready() {
+  local d="$(gp_state_root)"
+  mkdir -p "$d" 2>/dev/null || true
+  chmod 700 "$d" 2>/dev/null || true
+  print -rn -- "$d"
+}
+
+# ---------------------------------------------------------------------------
 # 系统代理
 # 现实问题：只开 SOCKS 的客户端（Clash/Surge 的纯 socks 模式）HTTPEnable=0，
 # 只看 HTTP 会把它判成「没开代理」。所以这里两组都读，任一组开着就算开。

@@ -694,7 +694,7 @@ private struct MonitorView: View {
         HStack(spacing: 10) {
             BrandMark(size: 34)
             VStack(alignment: .leading, spacing: 1) {
-                Text("G PROXY")
+                Text("GA BOOT")
                     .font(.system(size: 14, weight: .bold, design: .rounded))
                     .tracking(1.4)
                 Text("Antigravity 网关")
@@ -993,7 +993,7 @@ private struct BrandDialogView: View {
                 HStack(spacing: 10) {
                     BrandMark(size: 32)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("G PROXY")
+                        Text("GA BOOT")
                             .font(.system(size: 13, weight: .bold, design: .rounded))
                             .tracking(1.2)
                         Text("Antigravity 网关")
@@ -1302,7 +1302,7 @@ private func scriptURL(named name: String) -> URL? {
         candidates.append(resources.appendingPathComponent("scripts").appendingPathComponent(name))
     }
     // 沿可执行文件所在目录逐级上溯：源码目录、GProxyMonitor.app 内部、以及
-    // 被内嵌进 GProxyLauncher.app/Contents/Resources/ 的嵌套布局都能命中。
+    // 被内嵌进 GA Boot.app/Contents/Resources/ 的嵌套布局都能命中。
     var directory = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
     for _ in 0..<7 {
         candidates.append(directory.appendingPathComponent(name))
@@ -1312,7 +1312,7 @@ private func scriptURL(named name: String) -> URL? {
         directory = parent
     }
     candidates.append(URL(fileURLWithPath: NSHomeDirectory())
-        .appendingPathComponent("Library/Application Support/GProxy/scripts")
+        .appendingPathComponent("Library/Application Support/GA Boot/scripts")
         .appendingPathComponent(name))
     for candidate in candidates {
         let path = candidate.standardizedFileURL.path
@@ -1779,7 +1779,7 @@ private struct RegionGuideView: View {
                 HStack(spacing: 10) {
                     BrandMark(size: 30)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("G PROXY")
+                        Text("GA BOOT")
                             .font(.system(size: 12, weight: .bold, design: .rounded))
                             .tracking(1.2)
                         Text("地区确认")
@@ -2061,7 +2061,7 @@ private struct DiagnosticsView: View {
         HStack(spacing: 10) {
             BrandMark(size: 30)
             VStack(alignment: .leading, spacing: 1) {
-                Text("G PROXY")
+                Text("GA BOOT")
                     .font(.system(size: 12, weight: .bold, design: .rounded))
                     .tracking(1.2)
                 Text("环境诊断")
@@ -2468,10 +2468,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if let button = item.button {
             button.title = "G"
             button.font = NSFont.systemFont(ofSize: 13, weight: .bold)
-            button.toolTip = "G Proxy"
+            button.toolTip = "GA Boot"
         }
         let menu = NSMenu()
-        let showItem = NSMenuItem(title: "显示 G Proxy", action: #selector(showMonitor), keyEquivalent: "")
+        let showItem = NSMenuItem(title: "显示 GA Boot", action: #selector(showMonitor), keyEquivalent: "")
         showItem.target = self
         menu.addItem(showItem)
         let diagnoseItem = NSMenuItem(title: "环境诊断", action: #selector(openDiagnostics), keyEquivalent: "d")
@@ -2481,7 +2481,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         launchItem.target = self
         menu.addItem(launchItem)
         menu.addItem(.separator())
-        let quitItem = NSMenuItem(title: "退出 G Proxy", action: #selector(quitMonitor), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "退出 GA Boot", action: #selector(quitMonitor), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
         item.menu = menu

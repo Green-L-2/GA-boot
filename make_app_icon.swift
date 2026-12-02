@@ -100,4 +100,4 @@ for (name, pixels) in sizes {
     try data.write(to: URL(fileURLWithPath: "\(outDir)/\(name)"))
 }
 
-print("G Proxy iconset generated: \(outDir)")
+print("GA Boot iconset generated: \(outDir)")

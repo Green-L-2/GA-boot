@@ -1,8 +1,8 @@
 #!/bin/zsh
 set -euo pipefail
 
-# 构建 GProxyLauncher.app。
-#   ./build_launcher_app.sh                 只构建到 ./GProxyLauncher.app
+# 构建 GA Boot.app。
+#   ./build_launcher_app.sh                 只构建到 ./GA Boot.app
 #   ./build_launcher_app.sh --install       构建并安装到桌面
 #   ./build_launcher_app.sh --install DIR   构建并安装到指定 .app 路径
 #
@@ -10,7 +10,7 @@ set -euo pipefail
 # 不再依赖源码目录的绝对路径。
 
 BASE="${0:A:h}"
-APP="$BASE/GProxyLauncher.app"
+APP="$BASE/GA Boot.app"
 SCRIPTS_DIR="$APP/Contents/Resources/scripts"
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$SCRIPTS_DIR"
@@ -42,11 +42,11 @@ cp "$BASE/GProxyLauncher-Info.plist" "$APP/Contents/Info.plist"
 cp "$BASE/AntigravityProxy.icns" "$APP/Contents/Resources/GProxy.icns"
 
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || codesign --force --sign - "$APP"
-print -r -- "G Proxy launcher built: $APP"
+print -r -- "GA Boot launcher built: $APP"
 
 if [[ "${1:-}" == "--install" ]]; then
   # DEST 默认桌面；可用第二参数指定其他 .app 路径
-  DEST="${2:-$HOME/Desktop/Antigravity 代理启动.app}"
+  DEST="${2:-$HOME/Desktop/GA Boot.app}"
   BACKUP_DIR="$BASE/backups"
   mkdir -p "$BACKUP_DIR"
   BACKUP=""

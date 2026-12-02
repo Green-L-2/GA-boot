@@ -9,7 +9,7 @@ swift "$BASE/make_app_icon.swift" "$BUILD_DIR/AppIcon.iconset"
 iconutil -c icns "$BUILD_DIR/AppIcon.iconset" -o "$BASE/AntigravityProxy.icns"
 
 if [[ "${1:-}" == "--install" ]]; then
-  APP="$HOME/Desktop/Antigravity 代理启动.app"
+  APP="$HOME/Desktop/GA Boot.app"
   [[ -d "$APP/Contents/Resources" ]] || {
     print -u2 "未找到桌面 App：$APP"
     exit 1

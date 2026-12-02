@@ -15,7 +15,7 @@ elif [[ -x "${APP_CONTENTS}/Resources/scripts/antigravity_proxy_launch.sh" ]]; t
 elif [[ -x "${SELF}/antigravity_proxy_launch.sh" ]]; then
   TARGET="${SELF}/antigravity_proxy_launch.sh"
 else
-  osascript -e 'display alert "G Proxy 启动失败" message "未找到 antigravity_proxy_launch.sh。请重新运行 build_launcher_app.sh 构建入口。"' >/dev/null 2>&1 || true
+  osascript -e 'display alert "GA Boot 启动失败" message "未找到 antigravity_proxy_launch.sh。请重新运行 build_launcher_app.sh 构建入口。"' >/dev/null 2>&1 || true
   exit 1
 fi
 

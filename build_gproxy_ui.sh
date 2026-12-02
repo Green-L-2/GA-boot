@@ -34,7 +34,7 @@ cp "$BASE/AntigravityProxy.icns" "$APP/Contents/Resources/GProxy.icns"
 /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $MACOS_MIN" "$APP/Contents/Info.plist"
 
 codesign --force --sign - "$APP"
-print -r -- "G Proxy UI built: $APP (target $TARGET)"
+print -r -- "GA Boot UI built: $APP (target $TARGET)"
 
 # 自检：打印实际写进二进制的 minos，与 plist 对照
 actual=$(otool -l "$APP/Contents/MacOS/GProxyUI" | awk '/minos/{print $2; exit}')

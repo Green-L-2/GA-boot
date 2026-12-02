@@ -1,18 +1,18 @@
-# G Proxy 功能手册
+# GA Boot 功能手册
 
-适用版本：2026-11-25  
+适用版本：2026-12-02  
 平台：macOS  
-产品定位：个人自用的 Antigravity 代理启动与监控工具
+产品定位：个人自用的 Antigravity 代理注入启动与监控工具
 
-> G Proxy 是个人开发工具，与 Antigravity 的开发方无隶属关系，也不是其官方产品。它不替代系统代理服务，也不修改 Antigravity 本身。
+> GA Boot 是个人开发工具，与 Antigravity 的开发方无隶属关系，也不是其官方产品。它不替代系统代理服务，也不修改 Antigravity 本身。
 
 ## 1. 它解决什么问题
 
 每次使用 Antigravity 时，需要先确认系统代理已开启，再以带有代理环境变量的方式启动应用。直接从 Dock 打开 Antigravity，不会自动带上代理。
 
-G Proxy 把这件事收敛成一个桌面入口：
+GA Boot 把这件事收敛成一个桌面入口：
 
-1. 双击「Antigravity 代理启动」。
+1. 双击「GA Boot」。
 2. 自动读取当前系统代理端口。
 3. 以代理模式启动 Antigravity。
 4. 同时打开原生监控窗口，查看连接状态、延迟和流量。
@@ -23,19 +23,19 @@ G Proxy 把这件事收敛成一个桌面入口：
 
 - Mac 已安装 Antigravity，默认路径为 `/Applications/Antigravity.app`。
 - 已有可用的系统代理服务（任一支持「系统代理」模式的客户端），并已开启系统代理。
-- 后续始终通过「Antigravity 代理启动」入口启动 Antigravity。
+- 后续始终通过「GA Boot」入口启动 Antigravity。
 
-G Proxy 只读取系统代理端口，不负责开启或关闭代理服务，也不修改系统代理设置。
+GA Boot 只读取系统代理端口，不负责开启或关闭代理服务，也不修改系统代理设置。
 
 ## 3. 快速开始
 
 ### 3.1 启动
 
-双击桌面的「Antigravity 代理启动.app」。
+双击桌面的「GA Boot.app」。
 
 启动后会发生：
 
-1. 打开 G Proxy 原生监控窗口。
+1. 打开 GA Boot 原生监控窗口。
 2. 窗口自己去找当前可用的代理端口（HTTP 系统代理 → SOCKS 系统代理 → 上次可用端口 → 常见端口扫描，每个候选都实际连一次 `oauth2.googleapis.com` 验一遍）。
 3. 端口确认可用后，通过 `open --env` 将代理变量注入 Antigravity 进程树。
 4. 启动 Antigravity，并在后台完成启动自检。
@@ -60,7 +60,7 @@ G Proxy 只读取系统代理端口，不负责开启或关闭代理服务，也
 
 日常使用只有一个入口，但运行时由两个 App 协作：
 
-- 「Antigravity 代理启动」：桌面启动器，负责调用代理启动脚本和重启确认流程。
+- 「GA Boot」：桌面启动器，负责调用代理启动脚本和重启确认流程。
 - `GProxyMonitor.app`：原生监控与品牌弹窗界面，负责显示状态、流量和错误提示。
 
 用户不需要单独打开监控 App。关闭监控窗口只会停止监控，不会关闭 Antigravity。
@@ -69,7 +69,7 @@ G Proxy 只读取系统代理端口，不负责开启或关闭代理服务，也
 
 ### 5.1 一键代理启动
 
-G Proxy 会自动完成以下工作：
+GA Boot 会自动完成以下工作：
 
 - 用 `gproxy_port.sh` 找当前可用的代理端口，优先级：手动指定 → 系统 HTTP 代理 → 系统 SOCKS 代理 → 上次验证通过的端口 → 常见端口并行扫描。
 - 每个候选端口都会实际连一次 Google OAuth 域名才算「可用」；HTTP 404 视为域名可达，属于正常结果。仅凭「端口在监听」不足以判定它是代理。
@@ -97,7 +97,7 @@ G Proxy 会自动完成以下工作：
 - 窗口位置会自动保存，下次启动优先恢复到上次位置。
 - 右上角有三个按钮：心电图是环境诊断，减号是最小化到 Dock，叉号是结束监控进程。
 - 窗口是普通层级（不再悬浮在所有窗口之上），可以被其他窗口遮挡。
-- 菜单栏右侧会常驻一个「G」图标，点击可重新显示窗口或退出 G Proxy；窗口最小化后用它召回。
+- 菜单栏右侧会常驻一个「G」图标，点击可重新显示窗口或退出 GA Boot；窗口最小化后用它召回。
 - 流量、成功率和延迟统计会随着监控进程结束而重置。
 
 ### 5.4 网络状态与出口信息
@@ -169,7 +169,7 @@ G Proxy 会自动完成以下工作：
 
 ### 提示“系统代理当前未开启”
 
-打开代理服务并开启 macOS 系统代理，然后重新双击入口。G Proxy 需要读取系统代理端口。
+打开代理服务并开启 macOS 系统代理，然后重新双击入口。GA Boot 需要读取系统代理端口。
 
 ### 提示“端口无响应”
 
@@ -185,7 +185,7 @@ Google API 已可达，但公共出口信息端点暂时没有返回有效 IP。
 
 ### 从 Dock 打开 Antigravity 没有代理
 
-这是当前设计的使用限制。代理变量只在通过 G Proxy 启动时注入，之后请始终使用桌面入口。
+这是当前设计的使用限制。代理变量只在通过 GA Boot 启动时注入，之后请始终使用桌面入口。
 
 ### 流量一直为 0 或显示“等待 Antigravity”
 
@@ -197,7 +197,7 @@ Google API 已可达，但公共出口信息端点暂时没有返回有效 IP。
 
 ### 窗口无法移动
 
-请拖动顶部包含 G 图标和“G PROXY”的区域，不要拖拽正文卡片或右上角关闭按钮。
+请拖动顶部包含 G 图标和“GA BOOT”的区域，不要拖拽正文卡片或右上角关闭按钮。
 
 环境诊断窗口与地区确认窗口同样可以拖动，把手也是顶部那条标题区域；它们没有标题栏，正文卡片拖不动。
 
@@ -223,11 +223,11 @@ gproxy_doctor.sh               环境诊断（只读，输出 JSON）
 gproxy_common.sh               五个脚本共用的工具函数（正则转义 / JSON / scutil 解析）
 gproxy_launcher.sh             .app 内的启动器（自定位，无绝对路径）
 build_gproxy_ui.sh             编译 GProxyMonitor.app
-build_launcher_app.sh          构建并安装 GProxyLauncher.app
+build_launcher_app.sh          构建并安装 GA Boot.app
 build_app_icon.sh              由 make_app_icon.swift 生成 .icns
 ```
 
-构建产物 `GProxyMonitor.app` / `GProxyLauncher.app` 不入库。
+构建产物 `GProxyMonitor.app` / `GA Boot.app` 不入库。
 
 所有脚本都用 `${0:A:h}` 自定位，不写死绝对路径；整个目录可以被移动到任意位置。
 
@@ -256,8 +256,8 @@ zsh gproxy_doctor.sh --save         # 存一份带时间戳的快照
 
 | 路径 | 存什么 | 权限 |
 |---|---|---|
-| `~/Library/Application Support/GProxy/diagnostics/` | `--save` 生成的诊断快照（JSON） | 目录 `700`、文件 `600` |
-| `~/Library/Application Support/GProxy/last_port.json` | 上次验证可用的代理端口、协议、时间戳 | 文件 `600` |
+| `~/Library/Application Support/GA Boot/diagnostics/` | `--save` 生成的诊断快照（JSON） | 目录 `700`、文件 `600` |
+| `~/Library/Application Support/GA Boot/last_port.json` | 上次验证可用的代理端口、协议、时间戳 | 文件 `600` |
 
 两者都只有本用户可读写。里面不含 token、邮箱、keychain 内容，只记 PID、App 路径、代理端口和各域名的探测结果。
 
@@ -347,7 +347,7 @@ cd <项目目录>
 
 ### 分发形态
 
-`build_launcher_app.sh` 产出的 `GProxyLauncher.app` 已内嵌全部脚本和监控 App，是一个自包含的安装包：把整个 `.app` 拷给对方，双击即可用，不需要源码目录。
+`build_launcher_app.sh` 产出的 `GA Boot.app` 已内嵌全部脚本和监控 App，是一个自包含的安装包：把整个 `.app` 拷给对方，双击即可用，不需要源码目录。
 
 ## 9. 免责声明
 

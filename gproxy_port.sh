@@ -23,8 +23,6 @@ set -u
 zmodload zsh/datetime 2>/dev/null || true
 
 SCRIPT_PATH="${0:A}"
-CACHE_DIR="${GPROXY_STATE_DIR:-$HOME/Library/Application Support/GProxy}"
-CACHE="$CACHE_DIR/last_port.json"
 VERIFY_URL="${GPROXY_PORT_VERIFY_URL:-https://oauth2.googleapis.com/}"
 TIMEOUT=3
 QUICK=0
@@ -52,6 +50,12 @@ if ! (( ${+functions[gp_read_proxy]} )); then
   exit 1
 fi
 unset _common_dir
+
+# 状态目录统一由 gproxy_common.sh 决定（产品改名后跟着变，并自动迁移老目录）。
+# 必须放在 source 之后：gp_state_root_ready 是 common 里的函数，
+# 提前求值只会得到 command not found，然后 CACHE_DIR 变空串，脚本继续往下跑。
+CACHE_DIR="$(gp_state_root_ready)"
+CACHE="$CACHE_DIR/last_port.json"
 
 # 帮助文本只打印文件头注释：范围必须止于最后一行注释，越过一行就会把代码当帮助打出来。
 usage() { sed -n '2,20p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//' }
