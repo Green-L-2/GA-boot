@@ -36,6 +36,9 @@ jobs:
           codesign --verify --deep --strict "$APP" || echo "ad-hoc signature, Gatekeeper will warn"
           echo "minos: $(otool -l "$APP/Contents/Resources/GProxyMonitor.app/Contents/MacOS/GProxyUI" | awk '/minos/{print $2; exit}')"
 
+      - name: Run regression tests
+        run: ./tests/test_gaboot.sh
+
       - name: Package
         run: ditto -c -k --sequesterRsrc --keepParent "GA Boot.app" GABoot.zip
 

@@ -11,7 +11,7 @@
     <key>CFBundleIconFile</key>
     <string>GProxy</string>
     <key>CFBundleIdentifier</key>
-    <string>com.example.gproxy.launcher</string>
+    <string>io.github.gaboot.launcher</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>

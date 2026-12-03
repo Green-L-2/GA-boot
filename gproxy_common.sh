@@ -20,9 +20,9 @@
 
 # 未读之前先给空值，避免 set -u 下被引用时报未定义
 GP_PROXY_RAW=""
-http_enable="";  http_port="";  http_on=0
-https_enable=""; https_port=""
-socks_enable=""; socks_port=""; socks_on=0
+http_enable="";  http_host="";  http_port="";  http_on=0
+https_enable=""; https_host=""; https_port=""; https_on=0
+socks_enable=""; socks_host=""; socks_port=""; socks_on=0
 any_proxy_on=0
 
 # 逐字符转义扩展正则元字符。其余脚本共用这一份实现。
@@ -110,11 +110,12 @@ gp_read_proxy() {
   local sc="${GPROXY_SCUTIL_BIN:-scutil}"
   GP_PROXY_RAW="$("$sc" --proxy 2>/dev/null || true)"
 
-  http_enable="$(gp_proxy_field HTTPEnable)";   http_port="$(gp_proxy_field HTTPPort)"
-  https_enable="$(gp_proxy_field HTTPSEnable)"; https_port="$(gp_proxy_field HTTPSPort)"
-  socks_enable="$(gp_proxy_field SOCKSEnable)"; socks_port="$(gp_proxy_field SOCKSPort)"
+  http_enable="$(gp_proxy_field HTTPEnable)";   http_host="$(gp_proxy_field HTTPProxy)";   http_port="$(gp_proxy_field HTTPPort)"
+  https_enable="$(gp_proxy_field HTTPSEnable)"; https_host="$(gp_proxy_field HTTPSProxy)"; https_port="$(gp_proxy_field HTTPSPort)"
+  socks_enable="$(gp_proxy_field SOCKSEnable)"; socks_host="$(gp_proxy_field SOCKSProxy)"; socks_port="$(gp_proxy_field SOCKSPort)"
 
   http_on=0;  [[ "$http_enable" == "1" && -n "$http_port" ]] && http_on=1
+  https_on=0; [[ "$https_enable" == "1" && -n "$https_port" ]] && https_on=1
   socks_on=0; [[ "$socks_enable" == "1" && -n "$socks_port" ]] && socks_on=1
-  any_proxy_on=0; (( http_on == 1 || socks_on == 1 )) && any_proxy_on=1
+  any_proxy_on=0; (( http_on == 1 || https_on == 1 || socks_on == 1 )) && any_proxy_on=1
 }

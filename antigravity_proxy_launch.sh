@@ -16,7 +16,16 @@ else
   UI_APP="$BASE/GProxyMonitor.app"
 fi
 UI_BIN="$UI_APP/Contents/MacOS/GProxyUI"
-LOG="${ANTIGRAVITY_PROXY_LOG:-/tmp/antigravity_proxy_launch.log}"
+if [[ -r "$BASE/gproxy_common.sh" ]]; then
+  source "$BASE/gproxy_common.sh"
+fi
+if [[ -n "${ANTIGRAVITY_PROXY_LOG:-}" ]]; then
+  LOG="$ANTIGRAVITY_PROXY_LOG"
+elif (( ${+functions[gp_state_root_ready]} )); then
+  LOG="$(gp_state_root_ready)/launch.log"
+else
+  LOG="${TMPDIR:-/tmp}/gaboot_launch_$(id -u).log"
+fi
 MONITOR_LOCK="${TMPDIR:-/tmp}/gproxy_monitor_launch.lock"
 
 show_error() {
@@ -28,7 +37,8 @@ show_error() {
 # 理由：代理没开时 shell 的唯一出路是弹错误框并 exit，用户开完代理
 # 回来没有任何可点的东西，只能退掉重开——这正是要修的行为。
 if pgrep -f '[G]ProxyUI --monitor' >/dev/null 2>&1; then
-  # 已经在跑：不重复开窗，交给菜单栏操作即可。
+  # 已经在跑：唤起已有主窗口，不重复拉起新实例。
+  open "$UI_APP" >/dev/null 2>&1 || true
   exit 0
 fi
 
@@ -57,17 +67,18 @@ fi
 if [[ -z "$MONITOR_PROXY" ]] && source "$BASE/gproxy_common.sh" 2>/dev/null; then
   gp_read_proxy
   if (( http_on == 1 )); then
-    MONITOR_PROXY="http://127.0.0.1:$http_port"
+    MONITOR_PROXY="http://${http_host:-127.0.0.1}:$http_port"
+  elif (( https_on == 1 )); then
+    MONITOR_PROXY="http://${https_host:-127.0.0.1}:$https_port"
   elif (( socks_on == 1 )); then
-    MONITOR_PROXY="socks5h://127.0.0.1:$socks_port"
+    MONITOR_PROXY="socks5h://${socks_host:-127.0.0.1}:$socks_port"
   fi
 fi
-# 仍然取不到就给一个占位值：界面拿到它时 proxyAvailable 是 false，
-# 页脚显示「未检测到代理端口」而不是这个端口号，随后第一次轮询就会重判。
-# 真要用它当代理，必须等界面自己检测成功——这里不做任何「大概是这个端口」的猜测。
-[[ -n "$MONITOR_PROXY" ]] || MONITOR_PROXY="http://127.0.0.1:10909"
 
-print -r -- "$(date '+%F %T') 打开监控界面 proxy=$MONITOR_PROXY" > "$LOG"
+if [[ ! -L "$LOG" ]]; then
+  print -r -- "$(date '+%F %T') 打开监控界面 proxy=${MONITOR_PROXY:-none}" > "$LOG" 2>/dev/null || true
+  chmod 600 "$LOG" 2>/dev/null || true
+fi
 # 锁只用来避免同时开出两个窗口。以前是纯 mkdir 锁：进程被强杀或
 # 上一次 open 卡住时锁目录会残留，之后每次双击都静默 exit 0——
 # 用户看到的现象就是「点了没反应」。所以锁里写 PID，发现持有者已死就接管。
@@ -83,7 +94,12 @@ if ! mkdir "$MONITOR_LOCK" 2>/dev/null; then
 fi
 print -r -- "$$" > "$MONITOR_LOCK/pid" 2>/dev/null || true
 trap 'rm -rf "$MONITOR_LOCK" 2>/dev/null || true' EXIT
-if ! open -n "$UI_APP" --args --monitor --proxy "$MONITOR_PROXY" --interval 2 --auto-launch >/dev/null 2>&1; then
+typeset -a launch_args
+launch_args=(--monitor --interval 2 --auto-launch)
+if [[ -n "$MONITOR_PROXY" ]]; then
+  launch_args+=(--proxy "$MONITOR_PROXY")
+fi
+if ! open -n "$UI_APP" --args "${launch_args[@]}" >/dev/null 2>&1; then
   show_error "未能打开 GA Boot 监控卡片，请检查 GProxyMonitor.app 是否完整。"
   exit 1
 fi

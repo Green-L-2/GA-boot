@@ -8,7 +8,7 @@
 
 双击桌面上的「GA Boot」后：
 
-1. 弹出监控窗口，窗口自己去找当前可用的代理端口（`gproxy_port.sh`：先读系统代理的 HTTP/SOCKS，再查上次可用的缓存，最后并行扫描常见端口，每个候选都拿 `oauth2.googleapis.com` 真连一次才算数）。
+1. 弹出监控窗口，窗口自己去找当前可用的代理端口（`gproxy_port.sh`：先读系统代理的 HTTP/HTTPS/SOCKS，再查上次可用的缓存，再并行扫描常见端口；都没命中时再双域名直连探测一次，若已开纯 VPN / TUN 增强模式则按系统路由直接启动）。每个候选都拿 `oauth2.googleapis.com` 真连一次才算数。
 2. 端口确认可用后，通过 `open --env` 把代理变量**只注入 Antigravity 的进程树**，不写 `launchctl` 全局环境。
 3. 启动 Antigravity。
 4. 约 6 秒后自检：`language_server` 应当连着代理端口，且没有对外直连。
@@ -29,7 +29,7 @@
 
 - macOS 13 或更高（Apple Silicon；Intel 见下方「构建」）
 - 已安装 Antigravity，默认路径 `/Applications/Antigravity.app`
-- 已有一个可用的系统代理服务（任何支持 macOS「系统代理」模式的客户端都行），并已开启系统代理
+- 已有一个可用的代理或 VPN（支持本机或局域网 HTTP / HTTPS / SOCKS 系统代理、常见本地代理端口，以及纯 VPN / TUN 增强模式；暂不支持 PAC 自动代理与带认证代理）
 
 本项目**不提供代理服务**，也不修改系统代理设置，只读取当前端口。
 
@@ -44,7 +44,7 @@ xcode-select --install
 ```
 
 ```zsh
-git clone https://github.com/<your-name>/ga-boot.git
+git clone https://github.com/Green-L-2/ga-boot.git
 cd ga-boot
 ./build_gproxy_ui.sh                 # 编译监控窗口
 ./build_launcher_app.sh --install    # 构建启动器并安装到桌面
@@ -66,7 +66,7 @@ cd ga-boot
 | 场景 | 操作 |
 |---|---|
 | 日常启动 | 双击「GA Boot」 |
-| Antigravity 已在运行 | 双击后会询问是否重启；选「重启」才会带上代理 |
+| Antigravity 已在运行 | 首次检测会提示已在运行，按钮切为「带代理重启 Antigravity」，点击即可重启并注入 |
 | 系统代理未开启 | 窗口照常打开，按钮下方提示「没有检测到可用代理：系统代理未开启」，开好代理再点重试 |
 | 手动指定端口 | `zsh antigravity_proxy_on.sh 10909` |
 | 指定端口并强制重启 | `zsh antigravity_proxy_on.sh 10909 --restart` |
@@ -118,7 +118,7 @@ cd ga-boot
 | `GPROXY_PORT` | 覆盖 `gproxy_port.sh` 路径（监控卡找脚本用） | 与监控 App 同级或打包内 |
 | `GPROXY_ON` | 覆盖 `antigravity_proxy_on.sh` 路径 | 同上 |
 | `GPROXY_DOCTOR` | 覆盖 `gproxy_doctor.sh` 路径 | 同上 |
-| `ANTIGRAVITY_PROXY_LOG` | 启动日志路径 | `/tmp/antigravity_proxy_launch.log` |
+| `ANTIGRAVITY_PROXY_LOG` | 启动日志路径 | `~/Library/Application Support/GA Boot/launch.log` |
 | `GPROXY_CONNECT_TIMEOUT` | `gproxy_doctor.sh` 每个 `curl` 的建连超时（秒，1 到整体超时之间） | `2` |
 | `GPROXY_SCUTIL_BIN` | 替换 `scutil` 命令，仅供测试 | 系统 `scutil` |
 | `ARCH` | 构建目标架构 | `arm64` |
@@ -133,6 +133,7 @@ cd ga-boot
 ./build_gproxy_ui.sh             # 编译 GProxyMonitor.app
 ./build_launcher_app.sh          # 构建 GA Boot.app（内嵌脚本与监控 App）
 ./build_launcher_app.sh --install  # 同时安装到桌面
+./tests/test_gaboot.sh           # 运行自动化回归测试
 ```
 
 `build_launcher_app.sh` 产出的 `GA Boot.app` 是**自包含**的：脚本和监控 App 都在 `Contents/Resources/` 里，拷给别人不需要源码目录。

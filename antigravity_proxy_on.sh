@@ -53,12 +53,17 @@ MAIN_PATTERN="$(regex_escape "$APP_PATH/Contents/MacOS/Antigravity")"
 LS_PATTERN="$(regex_escape "$APP_PATH/Contents/Resources/bin/language_server")"
 
 PORT=""
+PROXY_SCHEME="http"
+PROXY_HOST="127.0.0.1"
+MANUAL_PROXY=""
+DIRECT_MODE=0
 RESTART=0
 JSON=0
 DRY_RUN=0
 SELFCHECK_WAIT=""
 for arg in "$@"; do
   case "$arg" in
+    --direct)           DIRECT_MODE=1 ;;
     --restart)          RESTART=1 ;;
     --json)             JSON=1 ;;
     --dry-run)          DRY_RUN=1 ;;
@@ -70,8 +75,24 @@ for arg in "$@"; do
                         fi
                         if (( SELFCHECK_WAIT > 60 )); then SELFCHECK_WAIT=60; fi ;;
     --*)                print -u2 -- "参数错误：未知选项 $arg"; exit 1 ;;
-    *[!0-9]*)           print -u2 -- "参数错误：端口必须是数字。"; exit 1 ;;
-    *)                  PORT="$arg" ;;
+    <->)                PORT="$arg"; MANUAL_PROXY=""
+                        if (( PORT < 1 || PORT > 65535 )); then
+                          print -u2 -- "参数错误：端口必须在 1..65535 之间（收到：$PORT）"
+                          exit 1
+                        fi ;;
+    *)                  if [[ "$arg" =~ '^(http|https|socks5|socks5h)://([^/:[:space:]]+):([0-9]+)$' ]]; then
+                          PROXY_SCHEME="${match[1]}"
+                          PROXY_HOST="${match[2]}"
+                          PORT="${match[3]}"
+                          if (( PORT < 1 || PORT > 65535 )); then
+                            print -u2 -- "参数错误：端口必须在 1..65535 之间（收到：$PORT）"
+                            exit 1
+                          fi
+                          MANUAL_PROXY="$arg"
+                        else
+                          print -u2 -- "参数错误：端口必须是数字或完整代理 URL（例如 10909 或 socks5h://127.0.0.1:1080）。"
+                          exit 1
+                        fi ;;
   esac
 done
 
@@ -130,7 +151,7 @@ fail() {  # stage message
 # 这里把 osascript 扔到后台，最多等 5 秒，超时就杀掉继续走强杀分支。
 graceful_quit() {  # app_name
   local name="$1" pid i=0
-  osascript -e "tell application \"$name\" to quit" >/dev/null 2>&1 &
+  osascript -e 'on run argv' -e 'tell application (item 1 of argv) to quit' -e 'end run' -- "$name" >/dev/null 2>&1 &
   pid=$!
   while (( i < 50 )); do
     kill -0 "$pid" 2>/dev/null || return 0
@@ -154,50 +175,76 @@ for k in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY no_proxy; do
 done
 (( LEGACY_CLEANED == 1 )) && log ""
 
-# 2. 确定端口：优先手动指定，否则读系统代理
-PROXY_SCHEME="http"
-if [ -n "$PORT" ]; then
-  PORT_SOURCE="manual"
-  log "端口来源：手动指定 ($PORT)"
-else
-  # 系统代理统一由 gproxy_common.sh 解析：HTTP/HTTPS/SOCKS 三组一次读全，
-  # 只开 SOCKS 的客户端不会被误判成「未开启」。
-  gp_read_proxy
+# 2. 确定代理模式：直连（VPN/TUN）、手动指定或系统代理
+if (( DIRECT_MODE == 1 )); then
+  PORT=""
+  PORT_SOURCE="direct"
+  PROXY_URL=""
+  log "代理模式：VPN / TUN 直连（不注入代理环境变量）"
 
-  # 先认 HTTP/HTTPS 代理，没有再认 SOCKS（只开 SOCKS 的客户端以前会被误判为「未开启」）
-  if [ "$http_enable" = "1" ] && [ -n "$http_port" ]; then
-    PORT="$http_port"; PORT_SOURCE="system_proxy_http"
-    log "端口来源：系统代理 HTTP ($PORT)"
-  elif [ "$socks_enable" = "1" ] && [ -n "$socks_port" ]; then
-    PORT="$socks_port"; PROXY_SCHEME="socks5"; PORT_SOURCE="system_proxy_socks"
-    log "端口来源：系统代理 SOCKS ($PORT)"
-    log "注意：仅有 SOCKS 代理时，注入的 HTTP_PROXY/HTTPS_PROXY 指向 socks5 端口。"
-    log "      Go 程序（language_server）会把 socks5:// 当普通 HTTP 代理发 CONNECT，"
-    log "      多数客户端在该端口同时支持 CONNECT，通常可用；若失败请在客户端开启 HTTP 代理。"
-  else
-    log "系统代理当前未开启（HTTPEnable=${http_enable:-空} HTTPPort=${http_port:-空} SOCKSEnable=${socks_enable:-空} SOCKSPort=${socks_port:-空}）。"
-    log "请先在代理客户端里开启系统代理，或手动指定端口："
-    log "  zsh $0 <端口>      例如：zsh $0 10909"
-    PORT=""
-    fail "no_system_proxy" "系统代理未开启，且没有手动指定端口"
+  direct_u1="${GPROXY_DIRECT_VERIFY_URL:-https://oauth2.googleapis.com/}"
+  direct_u2="${GPROXY_DIRECT_VERIFY_URL_2:-https://generativelanguage.googleapis.com/}"
+  c1=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 6 "$direct_u1" 2>/dev/null)
+  rc1=$?
+  c2=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 6 "$direct_u2" 2>/dev/null)
+  rc2=$?
+  if (( rc1 != 0 )) || [ -z "$c1" ] || [ "$c1" = "000" ] || (( rc2 != 0 )) || [ -z "$c2" ] || [ "$c2" = "000" ]; then
+    fail "verify_failed" "直连 Google API 不可达，请确认 VPN / TUN 或代理客户端已开启"
   fi
-fi
+  log "直连验证：可用 (HTTP $c1 / $c2)"
 
-# 3. 验证端口可用（404 = 域名可达，属正常）
-code=$(curl -x "$PROXY_SCHEME://127.0.0.1:$PORT" -s -o /dev/null -w '%{http_code}' --max-time 8 https://oauth2.googleapis.com/ 2>/dev/null)
-curl_rc=$?
-if [ "$curl_rc" -ne 0 ] || [ -z "$code" ] || [ "$code" = "000" ]; then
-  PROXY_URL="$PROXY_SCHEME://127.0.0.1:$PORT"
-  fail "verify_failed" "端口 $PORT 无响应（curl rc=$curl_rc）。请确认代理客户端正在运行、端口正确"
-fi
-log "端口验证：可用 (HTTP $code)"
+  if (( DRY_RUN == 1 )); then
+    log "预检模式：直连可用，不启动 Antigravity"
+    emit_json ok dry_run "直连可用（VPN / TUN，预检未启动）"
+    exit 0
+  fi
+else
+  if [ -n "$MANUAL_PROXY" ]; then
+    PORT_SOURCE="manual"
+    log "代理来源：手动指定 ($PROXY_SCHEME://$PROXY_HOST:$PORT)"
+  elif [ -n "$PORT" ]; then
+    PROXY_SCHEME="http"
+    PROXY_HOST="127.0.0.1"
+    PORT_SOURCE="manual"
+    log "端口来源：手动指定 ($PORT)"
+  else
+    # 系统代理统一由 gproxy_common.sh 解析：HTTP/HTTPS/SOCKS 三组一次读全，
+    # 只开 SOCKS 的客户端不会被误判成「未开启」。
+    gp_read_proxy
 
-PROXY_URL="$PROXY_SCHEME://127.0.0.1:$PORT"
+    # 先认 HTTP，其次 HTTPS，最后认 SOCKS
+    if (( http_on == 1 )); then
+      PORT="$http_port"; PROXY_SCHEME="http"; PROXY_HOST="${http_host:-127.0.0.1}"; PORT_SOURCE="system_proxy_http"
+      log "代理来源：系统代理 HTTP ($PROXY_HOST:$PORT)"
+    elif (( https_on == 1 )); then
+      PORT="$https_port"; PROXY_SCHEME="http"; PROXY_HOST="${https_host:-127.0.0.1}"; PORT_SOURCE="system_proxy_https"
+      log "代理来源：系统代理 HTTPS ($PROXY_HOST:$PORT)"
+    elif (( socks_on == 1 )); then
+      PORT="$socks_port"; PROXY_SCHEME="socks5h"; PROXY_HOST="${socks_host:-127.0.0.1}"; PORT_SOURCE="system_proxy_socks"
+      log "代理来源：系统代理 SOCKS ($PROXY_HOST:$PORT)"
+    else
+      log "系统代理当前未开启（HTTPEnable=${http_enable:-空} HTTPPort=${http_port:-空} HTTPSEnable=${https_enable:-空} HTTPSPort=${https_port:-空} SOCKSEnable=${socks_enable:-空} SOCKSPort=${socks_port:-空}）。"
+      log "请先在代理客户端里开启系统代理，或手动指定端口："
+      log "  zsh $0 <端口>      例如：zsh $0 10909"
+      PORT=""
+      fail "no_system_proxy" "系统代理未开启，且没有手动指定端口"
+    fi
+  fi
 
-if (( DRY_RUN == 1 )); then
-  log "预检模式：端口可用，不启动 Antigravity"
-  emit_json ok dry_run "端口 $PORT 可用（预检未启动）"
-  exit 0
+  # 3. 验证端口可用（404 = 域名可达，属正常）
+  PROXY_URL="$PROXY_SCHEME://$PROXY_HOST:$PORT"
+  code=$(curl -x "$PROXY_URL" -s -o /dev/null -w '%{http_code}' --max-time 8 https://oauth2.googleapis.com/ 2>/dev/null)
+  curl_rc=$?
+  if [ "$curl_rc" -ne 0 ] || [ -z "$code" ] || [ "$code" = "000" ]; then
+    fail "verify_failed" "代理 $PROXY_URL 无响应（curl rc=$curl_rc）。请确认代理客户端正在运行、端口正确"
+  fi
+  log "代理验证：可用 (HTTP $code)"
+
+  if (( DRY_RUN == 1 )); then
+    log "预检模式：端口可用，不启动 Antigravity"
+    emit_json ok dry_run "端口 $PORT 可用（预检未启动）"
+    exit 0
+  fi
 fi
 
 # 4. 已在运行的处理：open 对已运行实例只激活、不注入变量
@@ -211,7 +258,11 @@ if pgrep -f "$MAIN_PATTERN" >/dev/null 2>&1; then
     pkill -9 -f "$LS_PATTERN" 2>/dev/null
     sleep 2
   else
-    fail "already_running" "Antigravity 已在运行（当前实例没有代理变量），需要带 --restart 才会重启并注入"
+    if (( DIRECT_MODE == 1 )); then
+      fail "already_running" "Antigravity 已在运行，需要带 --restart 才会重新启动"
+    else
+      fail "already_running" "Antigravity 已在运行（当前实例没有代理变量），需要带 --restart 才会重启并注入"
+    fi
   fi
 elif pgrep -f "$LS_PATTERN" >/dev/null 2>&1; then
   log "发现残留 language_server，正在清理旧进程..."
@@ -219,8 +270,18 @@ elif pgrep -f "$LS_PATTERN" >/dev/null 2>&1; then
   sleep 1
 fi
 
-# 5. open --env 启动：变量只进入 Antigravity 进程树，不碰全局
-proxy="$PROXY_SCHEME://127.0.0.1:$PORT"
+# 5. open 启动：直连模式不注入代理环境变量；代理模式仅注入本应用进程树
+if (( DIRECT_MODE == 1 )); then
+  if ! open -a "$APP_PATH"; then
+    fail "open_failed" "无法启动 Antigravity（$APP_PATH），请检查应用是否已安装"
+  fi
+  log "已按系统路由（VPN / TUN）启动 Antigravity"
+  log "=========================================================="
+  emit_json ok launched "已按系统路由（VPN / TUN）启动 Antigravity"
+  exit 0
+fi
+
+proxy="$PROXY_URL"
 if ! open --env HTTP_PROXY="$proxy" \
      --env HTTPS_PROXY="$proxy" \
      --env http_proxy="$proxy" \
@@ -245,10 +306,16 @@ ls_pid=$(pgrep -f "$LS_PATTERN --standalone" | head -1)
 if [ -n "$ls_pid" ]; then
   SELF_RAN=1
   SELF_PID="$ls_pid"
-  via_proxy=$(lsof -nP -a -p "$ls_pid" -iTCP:$PORT 2>/dev/null | grep -c ESTABLISHED)
+  lsof_out=$(lsof -nP -a -p "$ls_pid" -iTCP 2>/dev/null || true)
+  via_proxy=$(print -r -- "$lsof_out" | grep ESTABLISHED | grep -c -E ":$PORT([[:space:]]|$)" || true)
   # 排除环回要同时含 [::1]（lsof -nP 对 v6 环回显示为 "TCP [::1]:x->[::1]:y"），
-  # 否则本机回环连接会被算成「外部直连」，自检直接 FAIL。
-  direct=$(lsof -nP -a -p "$ls_pid" -iTCP 2>/dev/null | grep -v -e '127\.0\.0\.1' -e '\[::1\]' | grep -c ESTABLISHED)
+  # 若代理在局域网/远程主机上，也排除该代理目标以免被误算成外部直连。
+  direct_lines=$(print -r -- "$lsof_out" | grep ESTABLISHED | grep -v -e '127\.0\.0\.1' -e '\[::1\]' || true)
+  if [[ "$PROXY_HOST" != "127.0.0.1" && "$PROXY_HOST" != "localhost" && "$PROXY_HOST" != "::1" ]]; then
+    proxy_pat="$(regex_escape "$PROXY_HOST"):$PORT([[:space:]]|$)"
+    direct_lines=$(print -r -- "$direct_lines" | grep -v -E "$proxy_pat" || true)
+  fi
+  direct=$(print -r -- "$direct_lines" | grep -c . || true)
   SELF_VIA=${via_proxy:-0}; SELF_DIRECT=${direct:-0}
   log "language_server PID: $ls_pid"
   log "到代理 $PORT 的连接数: $SELF_VIA"

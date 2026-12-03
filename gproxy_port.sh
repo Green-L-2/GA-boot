@@ -24,6 +24,7 @@ zmodload zsh/datetime 2>/dev/null || true
 
 SCRIPT_PATH="${0:A}"
 VERIFY_URL="${GPROXY_PORT_VERIFY_URL:-https://oauth2.googleapis.com/}"
+VERIFY_URL_2="${GPROXY_PORT_VERIFY_URL_2:-https://generativelanguage.googleapis.com/}"
 TIMEOUT=3
 QUICK=0
 MANUAL=""
@@ -76,8 +77,8 @@ done
 if ! [[ "$TIMEOUT" =~ '^[0-9]+$' ]] || (( TIMEOUT < 1 || TIMEOUT > 30 )); then
   print -u2 -- "--timeout 必须是 1..30 的整数"; exit 2
 fi
-if [[ -n "$MANUAL" ]] && ! [[ "$MANUAL" =~ '^[0-9]+$' ]]; then
-  print -u2 -- "--port 必须是数字"; exit 2
+if [[ -n "$MANUAL" ]] && { ! [[ "$MANUAL" =~ '^[0-9]+$' ]] || (( MANUAL < 1 || MANUAL > 65535 )); }; then
+  print -u2 -- "--port 必须是 1..65535 的整数"; exit 2
 fi
 
 # ---------- 系统代理 ----------
@@ -92,6 +93,8 @@ sysproxy_on=$any_proxy_on
 CACHE_TTL=86400
 cache_port=""
 cache_age=""
+cache_scheme="http"
+cache_host="127.0.0.1"
 if [[ -f "$CACHE" ]]; then
   # 旧版本写盘时不设权限，历史文件可能还是 644。写盘路径（下面 chmod 600）只管新写的，
   # 读的时候补一次，否则老用户手上的文件永远不会被纠正。
@@ -110,13 +113,13 @@ s=d.get("saved_at")
 age="" if not isinstance(s,(int,float)) else str(int(time.time()-s))
 sch=d.get("scheme")
 sch=sch if isinstance(sch,str) and sch else "http"
-print(p, age, sch)' "$CACHE" 2>/dev/null || true)
+h=d.get("host")
+h=h if isinstance(h,str) and h else "127.0.0.1"
+print(f"{p}|{age}|{sch}|{h}")' "$CACHE" 2>/dev/null || true)
   if [[ -n "$cache_parsed" ]]; then
-    cache_port="${cache_parsed%% *}"
-    rest="${cache_parsed#* }"
-    cache_age="${rest%% *}"
-    cache_scheme="${rest#* }"
-    [[ "$cache_age" == "$cache_scheme" ]] && cache_age=""
+    IFS='|' read -r cache_port cache_age cache_scheme cache_host <<< "$cache_parsed"
+    [[ -n "$cache_scheme" ]] || cache_scheme="http"
+    [[ -n "$cache_host" ]] || cache_host="127.0.0.1"
   fi
 fi
 # 没有 saved_at（旧格式缓存）或超过 TTL 一律不采信：证明不了新鲜就当它已经失效，
@@ -128,8 +131,8 @@ fi
 # ---------- 校验 ----------
 v_code=""; v_time=""
 verify_proxy() {
-  local scheme="$1" port="$2" out rc
-  out=$(curl -x "$scheme://127.0.0.1:$port" -s -o /dev/null -w '%{http_code} %{time_total}' \
+  local scheme="$1" host="${2:-127.0.0.1}" port="$3" out rc
+  out=$(curl -x "$scheme://$host:$port" -s -o /dev/null -w '%{http_code} %{time_total}' \
         --max-time "$TIMEOUT" "$VERIFY_URL" 2>/dev/null)
   rc=$?
   v_code="${out%% *}"
@@ -137,16 +140,19 @@ verify_proxy() {
   [[ "$rc" -eq 0 && -n "$v_code" && "$v_code" != "000" ]]
 }
 
-found_port=""; found_scheme=""; found_source=""; found_verified=0
+found_port=""; found_scheme=""; found_host=""; found_source=""; found_verified=0
+found_mode="none"
 found_code=""; found_time=""
 set_found() { found_port="$1"; found_scheme="$2"; found_source="$3"; found_verified="$4"
+              found_host="${5:-127.0.0.1}"
+              found_mode="proxy"
               found_code="$v_code"; found_time="$v_time" }
 
 try_hint() {
-  local port="$1" src="$2"
+  local port="$1" src="$2" host="${3:-127.0.0.1}"
   [[ -n "$port" ]] || return 1
-  if verify_proxy http "$port"; then set_found "$port" http "$src" 1; return 0; fi
-  if verify_proxy socks5h "$port"; then set_found "$port" socks5h "$src" 1; return 0; fi
+  if verify_proxy http "$host" "$port"; then set_found "$port" http "$src" 1 "$host"; return 0; fi
+  if verify_proxy socks5h "$host" "$port"; then set_found "$port" socks5h "$src" 1 "$host"; return 0; fi
   return 1
 }
 
@@ -154,26 +160,29 @@ t_start=$EPOCHREALTIME
 scanned=0
 
 if [[ -n "$MANUAL" ]]; then
-  try_hint "$MANUAL" manual || true
+  try_hint "$MANUAL" manual 127.0.0.1 || true
 elif (( QUICK == 1 )); then
   if (( http_on == 1 )); then
-    set_found "$http_port" http system_proxy 0
+    set_found "$http_port" http system_proxy 0 "${http_host:-127.0.0.1}"
+  elif (( https_on == 1 )); then
+    set_found "$https_port" http system_proxy_https 0 "${https_host:-127.0.0.1}"
   elif (( socks_on == 1 )); then
-    set_found "$socks_port" socks5h system_proxy 0
+    set_found "$socks_port" socks5h system_proxy 0 "${socks_host:-127.0.0.1}"
   elif [[ -n "$cache_port" ]]; then
     # scheme 也必须沿用缓存里的：代理只开 SOCKS 时写死 http 会让界面拿到的
     # 代理地址从第一次轮询起就不可用。
-    set_found "$cache_port" "${cache_scheme:-http}" cache 0
+    set_found "$cache_port" "${cache_scheme:-http}" cache 0 "${cache_host:-127.0.0.1}"
   fi
 else
-  if (( http_on == 1 )); then try_hint "$http_port" system_proxy || true; fi
-  if [[ -z "$found_port" ]] && (( socks_on == 1 )); then try_hint "$socks_port" system_proxy || true; fi
-  if [[ -z "$found_port" && -n "$cache_port" ]]; then try_hint "$cache_port" cache || true; fi
+  if (( http_on == 1 )); then try_hint "$http_port" system_proxy "${http_host:-127.0.0.1}" || true; fi
+  if [[ -z "$found_port" ]] && (( https_on == 1 )); then try_hint "$https_port" system_proxy_https "${https_host:-127.0.0.1}" || true; fi
+  if [[ -z "$found_port" ]] && (( socks_on == 1 )); then try_hint "$socks_port" system_proxy "${socks_host:-127.0.0.1}" || true; fi
+  if [[ -z "$found_port" && -n "$cache_port" ]]; then try_hint "$cache_port" cache "${cache_host:-127.0.0.1}" || true; fi
 
   if [[ -z "$found_port" ]]; then
     typeset -A seen; typeset -a cands
     add_cand() { [[ -n "$1" ]] || return 0; [[ -n "${seen[$1]:-}" ]] && return 0; seen[$1]=1; cands+=("$1") }
-    add_cand "$http_port"; add_cand "$socks_port"; add_cand "$cache_port"
+    add_cand "$http_port"; add_cand "$https_port"; add_cand "$socks_port"; add_cand "$cache_port"
     for c in ${DEFAULT_CANDIDATES[@]}; do add_cand "$c"; done
     scanned=${#cands[@]}
     probe_one() {
@@ -228,6 +237,31 @@ else
     fi
     rm -rf "$tmpd"
   fi
+
+  # 最后一级兜底：系统代理/缓存/本地端口均未找到时，双域名直连探测是否已由 VPN / TUN 接管
+  if [[ -z "$found_port" ]]; then
+    verify_direct() {
+      local out1 rc1 code1 time1 out2 rc2 code2
+      out1=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' \
+             --connect-timeout 2 --max-time "$TIMEOUT" "$VERIFY_URL" 2>/dev/null)
+      rc1=$?
+      code1="${out1%% *}"
+      [[ "$rc1" -eq 0 && -n "$code1" && "$code1" != "000" ]] || return 1
+      out2=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' \
+             --connect-timeout 2 --max-time "$TIMEOUT" "$VERIFY_URL_2" 2>/dev/null)
+      rc2=$?
+      code2="${out2%% *}"
+      [[ "$rc2" -eq 0 && -n "$code2" && "$code2" != "000" ]] || return 1
+      time1=""; [[ "$out1" == *" "* ]] && time1="${out1#* }"
+      found_mode="direct"
+      found_source="direct"
+      found_verified=1
+      found_code="$code1"
+      found_time="$time1"
+      return 0
+    }
+    verify_direct || true
+  fi
 fi
 
 t_end=$EPOCHREALTIME
@@ -236,17 +270,20 @@ elapsed=$(printf '%.2f' $(( t_end - t_start )))
 if [[ -n "$found_port" && "$found_verified" == "1" ]]; then
   mkdir -p "$CACHE_DIR" 2>/dev/null && chmod 700 "$CACHE_DIR" 2>/dev/null || true
   # 带上时间戳与校验结果：没有这两项时缓存永不过期，代理关了半年也照样被当真。
-  print -r -- "{\"port\":$found_port,\"scheme\":\"$found_scheme\",\"source\":\"$found_source\",\"verified\":1,\"saved_at\":$(date +%s)}" >| "$CACHE" 2>/dev/null || true
+  print -r -- "{\"port\":$found_port,\"scheme\":\"$(json_str "$found_scheme")\",\"host\":\"$(json_str "${found_host:-127.0.0.1}")\",\"source\":\"$(json_str "$found_source")\",\"verified\":1,\"saved_at\":$(date +%s)}" >| "$CACHE" 2>/dev/null || true
   chmod 600 "$CACHE" 2>/dev/null || true
 fi
 
 proxy_url=""
-[[ -n "$found_port" ]] && proxy_url="$found_scheme://127.0.0.1:$found_port"
+[[ -n "$found_port" ]] && proxy_url="$found_scheme://${found_host:-127.0.0.1}:$found_port"
 
 if (( HUMAN == 1 )); then
   if [[ -n "$found_port" ]]; then
     if [[ "$found_verified" == "1" ]]; then vs="通过"; else vs="未校验"; fi
-    print -r -- "端口 $found_port（$found_scheme，来源：$found_source，校验：$vs）"
+    print -r -- "端口 $found_port（$found_scheme://${found_host:-127.0.0.1}:$found_port，来源：$found_source，校验：$vs）"
+    exit 0
+  elif [[ "$found_mode" == "direct" ]]; then
+    print -r -- "直连可用（VPN / TUN 系统路由，校验：通过）"
     exit 0
   fi
   print -r -- "未找到可用代理端口（系统代理未开启，候选端口全部不通）"
@@ -255,8 +292,10 @@ fi
 
 out="{\"schema\":1"
 out="$out,\"generated_at\":\"$(date +%Y-%m-%dT%H:%M:%S%z)\""
+out="$out,\"mode\":$(jstr "$found_mode")"
 out="$out,\"port\":$(jnum "$found_port")"
 out="$out,\"scheme\":$(jstr "$found_scheme")"
+out="$out,\"host\":$(jstr "$found_host")"
 out="$out,\"proxy\":$(jstr "$proxy_url")"
 out="$out,\"source\":$(jstr "$found_source")"
 out="$out,\"verified\":$(jbool "$found_verified")"
@@ -266,9 +305,9 @@ out="$out,\"quick\":$(jbool $QUICK)"
 out="$out,\"timeout_s\":$TIMEOUT"
 out="$out,\"elapsed_s\":$(jnum "$elapsed")"
 out="$out,\"scanned\":$scanned"
-out="$out,\"system_proxy\":{\"http_enable\":$(jnum "$http_enable"),\"http_port\":$(jnum "$http_port")"
-out="$out,\"https_enable\":$(jnum "$https_enable"),\"https_port\":$(jnum "$https_port")"
-out="$out,\"socks_enable\":$(jnum "$socks_enable"),\"socks_port\":$(jnum "$socks_port")"
+out="$out,\"system_proxy\":{\"http_enable\":$(jnum "$http_enable"),\"http_host\":$(jstr "$http_host"),\"http_port\":$(jnum "$http_port")"
+out="$out,\"https_enable\":$(jnum "$https_enable"),\"https_host\":$(jstr "$https_host"),\"https_port\":$(jnum "$https_port")"
+out="$out,\"socks_enable\":$(jnum "$socks_enable"),\"socks_host\":$(jstr "$socks_host"),\"socks_port\":$(jnum "$socks_port")"
 out="$out,\"any_enabled\":$(jbool $sysproxy_on)}"
 out="$out,\"cached_port\":$(jnum "$cache_port")"
 out="$out}"
@@ -279,4 +318,4 @@ else
   print -r -- "$out"
 fi
 
-[[ -n "$found_port" ]] && exit 0 || exit 3
+[[ -n "$found_port" || "$found_mode" == "direct" ]] && exit 0 || exit 3

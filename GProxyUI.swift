@@ -299,15 +299,21 @@ private final class MonitorModel: ObservableObject {
     @Published private(set) var proxy: String
     @Published private(set) var portSource = "启动参数"
     @Published private(set) var launchState = ""
+    @Published private(set) var needsRestart = false
+    @Published private(set) var directMode = false
+    @Published private(set) var isLaunching = false
     /// 代理客户端没开时，界面上那个端口只是个空壳，不能让它冒充「当前代理」。
     @Published private(set) var proxyAvailable = false
     let interval: Double
 
     func noteLaunch(_ text: String) { launchState = text }
+    func setNeedsRestart(_ value: Bool) { needsRestart = value }
+    func setLaunching(_ value: Bool) { isLaunching = value }
     func setProxyAvailable(_ value: Bool) { proxyAvailable = value }
 
     var proxySummary: String {
         if !proxyAvailable { return "未检测到代理端口" }
+        if directMode { return "系统路由 · \(portSource)" }
         let trimmed = proxy.replacingOccurrences(of: "http://", with: "")
             .replacingOccurrences(of: "socks5h://", with: "")
             .replacingOccurrences(of: "socks5://", with: "")
@@ -318,6 +324,7 @@ private final class MonitorModel: ObservableObject {
     private var latencySum = 0.0
     private var latencyCount = 0
     private var loopTask: Task<Void, Never>?
+    private var lastFullScanAt = Date.distantPast
 
     init(proxy: String, interval: Double) {
         self.proxy = proxy
@@ -330,13 +337,19 @@ private final class MonitorModel: ObservableObject {
         configuration.timeoutIntervalForRequest = 4
         configuration.timeoutIntervalForResource = 4
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.connectionProxyDictionary = Self.proxyDictionary(proxy)
+        let proxyDict = Self.proxyDictionary(proxy)
+        if !proxyDict.isEmpty {
+            configuration.connectionProxyDictionary = proxyDict
+        }
         return URLSession(configuration: configuration)
     }
 
     /// 换端口 = 重建 session 并清空统计。不清统计会让旧端口的延迟样本混进新端口。
     func updateProxy(_ newProxy: String, source: String) {
-        guard newProxy != proxy else {
+        let wasDirect = directMode
+        directMode = false
+        proxyAvailable = true
+        guard newProxy != proxy || wasDirect else {
             portSource = source
             return
         }
@@ -355,6 +368,26 @@ private final class MonitorModel: ObservableObject {
         exitOrg = ""
     }
 
+    func enableDirectMode(source: String) {
+        let changed = !directMode || !proxy.isEmpty
+        directMode = true
+        proxyAvailable = true
+        portSource = source
+        guard changed else { return }
+        session.invalidateAndCancel()
+        proxy = ""
+        session = Self.makeSession(proxy: "")
+        total = 0
+        successes = 0
+        latencyHistory = []
+        latencySum = 0
+        latencyCount = 0
+        averageLatency = nil
+        exitIP = nil
+        exitLocation = "等待出口信息"
+        exitOrg = ""
+    }
+
     /// 问 gproxy_port.sh 当前该用哪个端口；变了就换。失败保持原端口不动。
     private func refreshPort() async {
         let resolution = await withCheckedContinuation { continuation in
@@ -362,13 +395,27 @@ private final class MonitorModel: ObservableObject {
                 continuation.resume(returning: runPortDetection(quick: true))
             }
         }
-        guard let resolution else {
-            proxyAvailable = false
+        if let resolution, resolution.port != nil, let url = resolution.proxyURL {
+            updateProxy(url, source: resolution.sourceText)
             return
         }
-        proxyAvailable = resolution.port != nil
-        guard let url = resolution.proxyURL else { return }
-        updateProxy(url, source: resolution.sourceText)
+        guard Date().timeIntervalSince(lastFullScanAt) >= 10 else {
+            return
+        }
+        lastFullScanAt = Date()
+        let full = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: runPortDetection(quick: false, timeout: 3))
+            }
+        }
+        if let full, full.isDirect, full.verified == true {
+            enableDirectMode(source: full.sourceText)
+        } else if let full, full.port != nil, let url = full.proxyURL {
+            updateProxy(url, source: full.sourceText)
+        } else {
+            proxyAvailable = false
+            directMode = false
+        }
     }
 
     /// 启动失败后让主循环稍后再问一次端口（比如用户刚把代理打开）。
@@ -414,22 +461,25 @@ private final class MonitorModel: ObservableObject {
     private var exitHealthy: Bool { exitIP != nil }
 
     var statusTitle: String {
+        if !proxyAvailable && total == 0 { return "未检测到代理" }
         if total == 0 { return "正在连接代理" }
-        if googleHealthy && exitHealthy { return "代理连接正常" }
+        if googleHealthy && exitHealthy { return directMode ? "VPN / 路由连接正常" : "代理连接正常" }
         if googleHealthy { return "代理可用 · 出口信息异常" }
         if exitHealthy { return "出口正常 · API 异常" }
         return "代理连接异常"
     }
 
     var statusDetail: String {
+        if !proxyAvailable && total == 0 { return "请先开启系统代理或本地代理客户端" }
         if total == 0 { return "首次探测通常需要几秒" }
         if googleHealthy && !exitHealthy { return "Google API 可达，正在重试出口查询" }
-        if googleHealthy { return "Antigravity 代理链路工作正常" }
+        if googleHealthy { return directMode ? "Antigravity 可通过系统路由直连访问" : "Antigravity 代理链路工作正常" }
         if exitHealthy { return "出口可达，请检查 Google API 访问" }
         return "请确认系统代理已开启"
     }
 
     var statusColor: Color {
+        if !proxyAvailable && total == 0 { return .orange }
         if total == 0 { return .yellow }
         if googleHealthy && exitHealthy { return brandGreen }
         if googleHealthy || exitHealthy { return .orange }
@@ -437,6 +487,7 @@ private final class MonitorModel: ObservableObject {
     }
 
     var statusIcon: String {
+        if !proxyAvailable && total == 0 { return "exclamationmark.triangle.fill" }
         if total == 0 { return "hourglass" }
         if googleHealthy && exitHealthy { return "checkmark.circle.fill" }
         if googleHealthy || exitHealthy { return "exclamationmark.triangle.fill" }
@@ -447,36 +498,40 @@ private final class MonitorModel: ObservableObject {
         while !Task.isCancelled {
             let cycleStart = Date.timeIntervalSinceReferenceDate
             // 每 5 轮（默认 10 秒）问一次端口，代理客户端换端口后能自己跟上。
-            if total % 5 == 0 {
+            if total % 5 == 0 || !proxyAvailable || (!directMode && proxy.isEmpty) {
                 await refreshPort()
             }
-            let exitResult = await probeExit()
-            total += 1
-            lastUpdated = Date()
+            if proxyAvailable && (directMode || !proxy.isEmpty) {
+                let exitResult = await probeExit()
+                total += 1
+                lastUpdated = Date()
 
-            if exitResult.reachable, let ip = exitResult.ip {
-                successes += 1
-                exitIP = ip
-                let location = [exitResult.country, exitResult.city]
-                    .filter { !$0.isEmpty }
-                    .joined(separator: " / ")
-                exitLocation = "\(Self.maskedIP(ip))\(location.isEmpty ? "" : "  ·  \(location)")"
-                exitOrg = exitResult.org
-                latencySum += exitResult.latency
-                latencyCount += 1
-                averageLatency = latencySum / Double(latencyCount)
-                latencyHistory.append(exitResult.latency)
-                if latencyHistory.count > 24 {
-                    latencyHistory.removeFirst(latencyHistory.count - 24)
+                if exitResult.reachable, let ip = exitResult.ip {
+                    successes += 1
+                    exitIP = ip
+                    let location = [exitResult.country, exitResult.city]
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " / ")
+                    exitLocation = "\(Self.maskedIP(ip))\(location.isEmpty ? "" : "  ·  \(location)")"
+                    exitOrg = exitResult.org
+                    latencySum += exitResult.latency
+                    latencyCount += 1
+                    averageLatency = latencySum / Double(latencyCount)
+                    latencyHistory.append(exitResult.latency)
+                    if latencyHistory.count > 24 {
+                        latencyHistory.removeFirst(latencyHistory.count - 24)
+                    }
+                } else {
+                    exitIP = nil
+                    exitLocation = "暂未获取到出口信息"
+                    exitOrg = "请检查系统代理或端口"
+                }
+
+                if total == 1 || total % 5 == 0 {
+                    googleStatuses = await probeGoogle()
+                    lastUpdated = Date()
                 }
             } else {
-                exitIP = nil
-                exitLocation = "暂未获取到出口信息"
-                exitOrg = "请检查系统代理或端口"
-            }
-
-            if total == 1 || total % 5 == 0 {
-                googleStatuses = await probeGoogle()
                 lastUpdated = Date()
             }
 
@@ -938,10 +993,17 @@ private struct MonitorView: View {
                 NotificationCenter.default.post(name: .gproxyLaunchAntigravity, object: nil)
             }) {
                 HStack(spacing: 6) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 9, weight: .bold))
-                    Text("启动 Antigravity")
-                        .font(.system(size: 11, weight: .semibold))
+                    if model.isLaunching {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("正在启动…")
+                            .font(.system(size: 11, weight: .semibold))
+                    } else {
+                        Image(systemName: model.needsRestart ? "arrow.clockwise" : "play.fill")
+                            .font(.system(size: 9, weight: .bold))
+                        Text(model.needsRestart ? (model.directMode ? "重启 Antigravity" : "带代理重启 Antigravity") : "启动 Antigravity")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
                 }
                 .foregroundStyle(.white.opacity(0.88))
                 .frame(maxWidth: .infinity)
@@ -953,6 +1015,8 @@ private struct MonitorView: View {
                 )
             }
             .buttonStyle(.plain)
+            .disabled(model.isLaunching)
+            .opacity(model.isLaunching ? 0.6 : 1)
             .help("按当前检测到的代理端口注入环境变量并启动 Antigravity")
 
             if !model.launchState.isEmpty {
@@ -1333,6 +1397,8 @@ private struct PortDetection: Decodable {
     struct SystemProxy: Decodable {
         let httpEnable: Int?
         let httpPort: Int?
+        let httpsEnable: Int?
+        let httpsPort: Int?
         let socksEnable: Int?
         let socksPort: Int?
         let anyEnabled: Bool?
@@ -1340,6 +1406,8 @@ private struct PortDetection: Decodable {
         enum CodingKeys: String, CodingKey {
             case httpEnable = "http_enable"
             case httpPort = "http_port"
+            case httpsEnable = "https_enable"
+            case httpsPort = "https_port"
             case socksEnable = "socks_enable"
             case socksPort = "socks_port"
             case anyEnabled = "any_enabled"
@@ -1350,6 +1418,9 @@ private struct PortDetection: Decodable {
                 if httpEnable == 1, let port = httpPort {
                     return "HTTP " + String(port)
                 }
+                if httpsEnable == 1, let port = httpsPort {
+                    return "HTTPS " + String(port)
+                }
                 if socksEnable == 1, let port = socksPort {
                     return "SOCKS " + String(port)
                 }
@@ -1359,8 +1430,10 @@ private struct PortDetection: Decodable {
         }
     }
 
+    let mode: String?
     let port: Int?
     let scheme: String?
+    let host: String?
     let proxy: String?
     let source: String?
     let verified: Bool?
@@ -1369,23 +1442,30 @@ private struct PortDetection: Decodable {
     let systemProxy: SystemProxy?
 
     enum CodingKeys: String, CodingKey {
-        case port, scheme, proxy, source, verified, code
+        case mode, port, scheme, host, proxy, source, verified, code
         case elapsedS = "elapsed_s"
         case systemProxy = "system_proxy"
+    }
+
+    var isDirect: Bool {
+        mode == "direct" || source == "direct"
     }
 
     var proxyURL: String? {
         if let proxy, !proxy.isEmpty { return proxy }
         guard let port else { return nil }
         let schemeText = (scheme?.isEmpty == false) ? scheme! : "http"
-        return schemeText + "://127.0.0.1:" + String(port)
+        let hostText = (host?.isEmpty == false) ? host! : "127.0.0.1"
+        return schemeText + "://" + hostText + ":" + String(port)
     }
 
     /// 端口从哪来的——用户看到「10910」时会问「你凭什么认定是 10910」。
     var sourceText: String {
         switch source {
+        case "direct": return "VPN / TUN 直连"
         case "manual": return "手动指定"
         case "system_proxy", "system_proxy_http": return "系统代理"
+        case "system_proxy_https": return "系统代理 HTTPS"
         case "system_proxy_socks": return "系统代理 SOCKS"
         case "cache": return "上次可用"
         case "scan": return "端口扫描"
@@ -1598,11 +1678,15 @@ private struct LaunchOutcome: Decodable {
     }
 }
 
-private func runLaunch(port: String, restart: Bool) -> LaunchOutcome? {
+private func runLaunch(proxy: String, direct: Bool = false, restart: Bool) -> LaunchOutcome? {
     guard let script = launchOnScriptURL() else { return nil }
     var arguments = ["--json", "--selfcheck-wait=6"]
     if restart { arguments.append("--restart") }
-    if !port.isEmpty { arguments.append(port) }
+    if direct {
+        arguments.append("--direct")
+    } else if !proxy.isEmpty {
+        arguments.append(proxy)
+    }
     let result = runScriptSync(script: script, arguments: arguments, timeout: 90)
     guard let data = result.stdout.data(using: .utf8),
           let decoded = try? JSONDecoder().decode(LaunchOutcome.self, from: data) else {
@@ -2122,18 +2206,38 @@ private struct DiagnosticsView: View {
     }
 
     private func groupRow(_ label: String, _ group: DoctorGroup) -> some View {
-        let reachable = group.targets.compactMap { target -> DoctorProbe? in
-            target.viaProxy ?? target.direct
-        }.filter { $0.reachable }
-        let first = reachable.first
+        let total = group.targets.count
+        let hasProxy = group.targets.contains { $0.viaProxy != nil }
+        let proxyOk = group.targets.compactMap(\.viaProxy).filter(\.reachable)
+        let directOk = group.targets.compactMap(\.direct).filter(\.reachable)
+
         let detail: String
-        if let first {
-            let latency = first.timeS.map { String(format: " %.2fs", $0) } ?? ""
-            detail = "通 · \(reachable.count)/\(group.targets.count)\(latency)"
+        if hasProxy {
+            let latency = proxyOk.first?.timeS.map { String(format: " %.2fs", $0) } ?? ""
+            let proxyPart = proxyOk.isEmpty ? "代理 不通 0/\(total)" : "代理 通 \(proxyOk.count)/\(total)\(latency)"
+            let directPart = "直连 \(directOk.count)/\(total)"
+            detail = "\(proxyPart) · \(directPart)"
         } else {
-            detail = "不通 · 0/\(group.targets.count)"
+            let latency = directOk.first?.timeS.map { String(format: " %.2fs", $0) } ?? ""
+            detail = directOk.isEmpty ? "直连 不通 0/\(total)" : "直连 通 \(directOk.count)/\(total)\(latency)"
         }
-        return DoctorRow(label: label, value: detail, tone: group.anyReachable ? brandMint : warnColor)
+
+        let hostsText = group.targets.map { target -> String in
+            let ok = (target.viaProxy?.reachable == true) || (target.direct?.reachable == true)
+            let short = target.host.replacingOccurrences(of: ".googleapis.com", with: "")
+            return "\(short) \(ok ? "✓" : "✗")"
+        }.joined(separator: "  ")
+
+        return VStack(alignment: .leading, spacing: 2) {
+            DoctorRow(label: label, value: detail, tone: group.anyReachable ? brandMint : warnColor)
+            if !hostsText.isEmpty {
+                Text(hostsText)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.36))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
     }
 
     private func regionSection(_ report: DoctorReport) -> some View {
@@ -2189,12 +2293,16 @@ private struct DiagnosticsView: View {
     private var footer: some View {
         HStack(spacing: 8) {
             if let saved = model.savedPath {
-                Label("已存快照", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(brandMint.opacity(0.85))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(saved)
+                Button(action: {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: saved)])
+                }) {
+                    Label("在 Finder 中查看快照", systemImage: "folder.fill")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(brandMint.opacity(0.9))
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .help(saved)
             } else if let finished = model.finishedAt {
                 Text("更新 \(finished.formatted(date: .omitted, time: .standard))")
                     .font(.system(size: 9))
@@ -2556,8 +2664,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private func launchAntigravity() {
         guard !launching else { return }
         launching = true
+        model.setLaunching(true)
         model.noteLaunch("正在检测代理端口…")
-        let restart = launchFinishedAt != nil
+        let restart = model.needsRestart || (launchFinishedAt != nil)
         let interval = model.interval
         DispatchQueue.global(qos: .userInitiated).async {
             var detected: PortDetection?
@@ -2569,10 +2678,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 if attempt == 0 { usleep(600_000) }
             }
             let verified = detected?.verified == true
+            let isDirect = detected?.isDirect == true
             let port = detected?.port.map(String.init) ?? ""
+            let proxyArg = detected?.proxyURL ?? port
             var outcome: LaunchOutcome?
             if verified {
-                outcome = runLaunch(port: port, restart: restart)
+                outcome = runLaunch(proxy: proxyArg, direct: isDirect, restart: restart)
             }
             DispatchQueue.main.async {
                 self.handleLaunchResult(
@@ -2592,28 +2703,43 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         interval: Double
     ) {
         launching = false
-        model.setProxyAvailable(detected?.port != nil)
-        if let detected, let proxy = detected.proxyURL, detected.port != nil, model.proxy != proxy {
-            model.updateProxy(proxy, source: detected.sourceText)
+        model.setLaunching(false)
+        let isDirect = detected?.isDirect == true
+        if isDirect && verified, let detected {
+            model.enableDirectMode(source: detected.sourceText)
+        } else if let detected, let proxy = detected.proxyURL, detected.port != nil {
+            model.setProxyAvailable(true)
+            if model.proxy != proxy || model.directMode {
+                model.updateProxy(proxy, source: detected.sourceText)
+            }
+        } else {
+            model.setProxyAvailable(false)
         }
         if !verified {
+            model.setNeedsRestart(false)
             let systemOff = detected?.systemProxy?.anyEnabled == false
             if systemOff {
-                model.noteLaunch("没有检测到可用代理：系统代理未开启。开好代理后点这里重试。")
+                model.noteLaunch("没有检测到可用代理：系统代理未开启，且直连不可达。开好代理或 VPN 后点这里重试。")
             } else if let detected, detected.port != nil {
                 model.noteLaunch("代理端口 \(detected.port!) 连不通，确认客户端在运行后再试。")
             } else {
-                model.noteLaunch("没找到可用代理端口。先开代理客户端，再点这里重试。")
+                model.noteLaunch("没找到可用代理端口，且直连不可达。先开代理或 VPN，再点这里重试。")
             }
             model.refreshPortSoon(interval: interval)
             return
         }
         guard let outcome else {
+            model.setNeedsRestart(false)
             model.noteLaunch("启动脚本没有返回可解析结果，检查是否被系统拦截。")
             return
         }
-        launchFinishedAt = Date()
         if outcome.status == "ok" {
+            launchFinishedAt = Date()
+            model.setNeedsRestart(false)
+            if isDirect {
+                model.noteLaunch("已按系统路由（VPN / TUN）启动")
+                return
+            }
             if let proxy = outcome.proxy, !proxy.isEmpty {
                 model.updateProxy(proxy, source: "已启动")
             }
@@ -2625,7 +2751,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             } else {
                 model.noteLaunch("已启动")
             }
+        } else if outcome.stage == "already_running" {
+            model.setNeedsRestart(true)
+            model.noteLaunch(isDirect ? "Antigravity 已在运行，点击上方按钮重新启动" : "Antigravity 已在运行（未注入代理），点击上方按钮带代理重启")
         } else {
+            model.setNeedsRestart(false)
             model.noteLaunch("启动失败：\(outcome.message)")
         }
     }
@@ -2712,6 +2842,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         UserDefaults.standard.set("\(origin.x),\(origin.y)", forKey: "GProxyWindowOrigin")
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMonitor()
+        return true
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
@@ -2728,6 +2863,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if let diagnosticsObserver {
             NotificationCenter.default.removeObserver(diagnosticsObserver)
             self.diagnosticsObserver = nil
+        }
+        if let launchObserver {
+            NotificationCenter.default.removeObserver(launchObserver)
+            self.launchObserver = nil
         }
         diagnosticsWindow.close()
         regionGuide.dismissIfPresented()
@@ -2780,7 +2919,7 @@ private struct GProxyUI {
                 exit(2)
             }
             let outPath = arguments[monitorIndex + 1]
-            let m = MonitorModel(proxy: "http://127.0.0.1:10909", interval: 2)
+            let m = MonitorModel(proxy: "", interval: 2)
             // 让离屏渲染能验「代理可用 / 未检测到」两种页脚，否则只能看到默认态。
             if let flag = arguments.firstIndex(of: "--proxy-available"),
                flag + 1 < arguments.count {
@@ -2983,9 +3122,9 @@ private struct GProxyUI {
             // 无界面验启动链路：runLaunch → LaunchOutcome 解码。
             let restart = arguments.contains("--restart")
             let dropIndex = arguments.firstIndex(of: "--launch").map { $0 + 1 } ?? arguments.count
-            let port = dropIndex < arguments.count && !arguments[dropIndex].hasPrefix("--")
+            let proxyArg = dropIndex < arguments.count && !arguments[dropIndex].hasPrefix("--")
                 ? arguments[dropIndex] : ""
-            guard let outcome = runLaunch(port: port, restart: restart) else {
+            guard let outcome = runLaunch(proxy: proxyArg, restart: restart) else {
                 FileHandle.standardError.write(Data("启动脚本没有返回可解析 JSON\n".utf8))
                 exit(1)
             }
@@ -3014,7 +3153,7 @@ private struct GProxyUI {
         let proxyIndex = arguments.firstIndex(of: "--proxy")
         let intervalIndex = arguments.firstIndex(of: "--interval")
         let proxy = proxyIndex.flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
-            ?? "http://127.0.0.1:10909"
+            ?? ""
         let rawInterval = intervalIndex.flatMap { $0 + 1 < arguments.count ? Double(arguments[$0 + 1]) : nil } ?? 2
         // 非法/越界一律退回默认；下限 0.2 防止 0 或负数变成忙循环或 trap。
         let interval = rawInterval.isFinite ? min(max(rawInterval, 0.2), 60) : 2

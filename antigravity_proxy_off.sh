@@ -34,7 +34,7 @@ APP_NAME="${APP_PATH:t:r}"
 # 应用卡死时它也一起卡死，脚本就走不到后面的 pkill，表现为「关闭代理没反应」。
 graceful_quit() {  # app_name
   local name="$1" pid i=0
-  osascript -e "tell application \"$name\" to quit" >/dev/null 2>&1 &
+  osascript -e 'on run argv' -e 'tell application (item 1 of argv) to quit' -e 'end run' -- "$name" >/dev/null 2>&1 &
   pid=$!
   while (( i < 50 )); do
     kill -0 "$pid" 2>/dev/null || return 0

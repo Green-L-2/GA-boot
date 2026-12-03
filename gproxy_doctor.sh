@@ -108,8 +108,9 @@ gp_read_proxy
 proxy_on=$any_proxy_on
 
 probe_proxy=""
-if (( http_on == 1 )); then probe_proxy="http://127.0.0.1:$http_port"
-elif (( socks_on == 1 )); then probe_proxy="socks5h://127.0.0.1:$socks_port"; fi
+if (( http_on == 1 )); then probe_proxy="http://${http_host:-127.0.0.1}:$http_port"
+elif (( https_on == 1 )); then probe_proxy="http://${https_host:-127.0.0.1}:$https_port"
+elif (( socks_on == 1 )); then probe_proxy="socks5h://${socks_host:-127.0.0.1}:$socks_port"; fi
 
 # ---------- 阶段 1：分流连通性 ----------
 
@@ -247,12 +248,26 @@ elif [[ -z "$ls_pid" ]]; then
   inj_verdict="undetermined"; inj_basis="ls_not_running"
   inj_detail="language_server 未运行，无法观察实际出口；启动后重测"
 elif (( proxy_on == 0 )); then
-  inj_verdict="needed"; inj_basis="system_proxy_off"
-  inj_detail="系统代理未开启，必须手动指定端口注入"
-  inj_requires_port=1
+  if (( stage1_ran == 1 )) && \
+     [[ "$(ok_of "${D_RC[oauth2.googleapis.com]}" "${D_CODE[oauth2.googleapis.com]}")" == "1" ]] && \
+     [[ "$(ok_of "${D_RC[generativelanguage.googleapis.com]}" "${D_CODE[generativelanguage.googleapis.com]}")" == "1" ]]; then
+    inj_verdict="not_needed"; inj_basis="direct_reachable"
+    inj_detail="系统代理未开启，但直连 Google API 可达（已由 VPN / TUN 或系统路由接管），无需单独注入"
+    inj_requires_port=0
+  else
+    inj_verdict="needed"; inj_basis="system_proxy_off"
+    inj_detail="系统代理未开启，必须手动指定端口注入"
+    inj_requires_port=1
+  fi
 else
-  match_port="$http_port"
-  if (( http_on == 0 )); then match_port="$socks_port"; fi
+  match_port="$http_port"; match_host="${http_host:-127.0.0.1}"
+  if (( http_on == 0 )); then
+    if (( https_on == 1 )); then
+      match_port="$https_port"; match_host="${https_host:-127.0.0.1}"
+    else
+      match_port="$socks_port"; match_host="${socks_host:-127.0.0.1}"
+    fi
+  fi
   lt0=$EPOCHREALTIME
   lsof_out=$(lsof -nP -a -p "$ls_pid" -iTCP 2>/dev/null || true)
   lt1=$EPOCHREALTIME
@@ -261,10 +276,13 @@ else
     # 端口号必须整段匹配：":1090" 是 ":10909" 的前缀，不加边界会把 10909 的连接
     # 算进 1090 的账上（候选表里 1080/10809、7890/7897 这类同前缀端口很常见）。
     inj_via=$(print -r -- "$lsof_out" | grep ESTABLISHED | grep -c -E ":$match_port([[:space:]]|$)" || true)
-    # 环回必须同时排除 127.0.0.1 与 [::1]：lsof -nP 的 v6 环回显示成
-    # "TCP [::1]:57050->[::1]:57051"，只匹配 127.0.0.1 会把它误算成外部直连，
-    # 从而把正常的内网连接判成「未经代理」。
-    inj_direct=$(print -r -- "$lsof_out" | grep ESTABLISHED | grep ':443' | grep -v -e '127\.0\.0\.1' -e '\[::1\]' | grep -c . || true)
+    # 环回必须同时排除 127.0.0.1 与 [::1]；若代理在局域网/远程主机上，也排除该代理目标。
+    inj_direct_lines=$(print -r -- "$lsof_out" | grep ESTABLISHED | grep ':443' | grep -v -e '127\.0\.0\.1' -e '\[::1\]' || true)
+    if [[ "$match_host" != "127.0.0.1" && "$match_host" != "localhost" && "$match_host" != "::1" ]]; then
+      match_pat="$(regex_escape "$match_host"):$match_port([[:space:]]|$)"
+      inj_direct_lines=$(print -r -- "$inj_direct_lines" | grep -v -E "$match_pat" || true)
+    fi
+    inj_direct=$(print -r -- "$inj_direct_lines" | grep -c . || true)
   fi
   inj_via=${inj_via:-0}; inj_direct=${inj_direct:-0}
   if (( inj_via > 0 && inj_direct == 0 )); then

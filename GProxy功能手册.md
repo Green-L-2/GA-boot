@@ -71,21 +71,16 @@ GA Boot 只读取系统代理端口，不负责开启或关闭代理服务，也
 
 GA Boot 会自动完成以下工作：
 
-- 用 `gproxy_port.sh` 找当前可用的代理端口，优先级：手动指定 → 系统 HTTP 代理 → 系统 SOCKS 代理 → 上次验证通过的端口 → 常见端口并行扫描。
+- 用 `gproxy_port.sh` 找当前可用的代理端口，优先级：手动指定 → 系统 HTTP 代理 → 系统 HTTPS 代理 → 系统 SOCKS 代理 → 上次验证通过的端口 → 常见端口并行扫描 → 双域名直连兜底（支持纯 VPN / TUN 增强模式）。
 - 每个候选端口都会实际连一次 Google OAuth 域名才算「可用」；HTTP 404 视为域名可达，属于正常结果。仅凭「端口在监听」不足以判定它是代理。
-- 使用 `open --env` 启动 Antigravity，只给目标应用注入代理变量。
+- 走代理时使用 `open --env` 启动 Antigravity，只给目标应用注入代理变量；走 VPN / TUN 系统路由时直接 `open` 启动，不注入本地端口变量。
 - 检查 `language_server` 是否启动，并统计其到代理端口的连接和外部直连情况。
 
-找不到可用端口时，监控窗口不会退出，也不弹死框：按钮下方写明是「系统代理未开启」「端口连不通」还是「没找到端口」，并保留重试入口。
+找不到可用端口且直连不可达时，监控窗口不会退出，也不弹死框：按钮下方写明是「系统代理未开启」「端口连不通」还是「没找到端口」，并保留重试入口。
 
-### 5.2 已运行时的重启确认
+### 5.2 已运行时的重启交互
 
-如果 Antigravity 已经在运行，从窗口里点「启动 Antigravity」不会直接覆盖当前实例，而是先显示确认弹窗：
-
-- 「重启」：结束当前实例，再以代理模式重新打开。
-- 「取消」：不重启，也不启动新的 Antigravity 实例。
-
-弹窗会明确提示：未保存的内容请先确认。也可以使用 Enter 确认、Esc 取消。
+如果 Antigravity 已经在运行，首次检测会提示已在运行，监控窗口底部的按钮会切换为「带代理重启 Antigravity」（VPN / TUN 直连模式下显示「重启 Antigravity」），点击即可先退出当前实例再重新打开。
 
 ### 5.3 原生监控窗口
 
@@ -281,7 +276,7 @@ zsh gproxy_doctor.sh --save         # 存一份带时间戳的快照
 ### 查看启动日志
 
 ```zsh
-tail -n 80 /tmp/antigravity_proxy_launch.log
+tail -n 80 "$HOME/Library/Application Support/GA Boot/launch.log"
 ```
 
 ### 从源码目录手动启动
@@ -335,7 +330,7 @@ cd <项目目录>
 | `GPROXY_AUTO_LAUNCH` | 设为 `1` 时窗口出现后自动启动一次 | 未设置 |
 | `ARCH` | 构建目标架构 | `arm64` |
 | `MACOS_MIN` | 构建的最低系统版本 | `13.0` |
-| `ANTIGRAVITY_PROXY_LOG` | 启动日志路径 | `/tmp/antigravity_proxy_launch.log` |
+| `ANTIGRAVITY_PROXY_LOG` | 启动日志路径 | `~/Library/Application Support/GA Boot/launch.log` |
 
 ### 签名与分发
 
