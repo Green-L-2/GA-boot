@@ -320,11 +320,15 @@ private final class MonitorModel: ObservableObject {
         return "\(trimmed) · \(portSource)"
     }
 
+    var isAppRunning: (() -> Bool)?
+
     private var session: URLSession
     private var latencySum = 0.0
     private var latencyCount = 0
     private var loopTask: Task<Void, Never>?
     private var lastFullScanAt = Date.distantPast
+    private var lastSystemProxyFingerprint = ""
+    private var hasInitializedMode = false
 
     init(proxy: String, interval: Double) {
         self.proxy = proxy
@@ -342,6 +346,43 @@ private final class MonitorModel: ObservableObject {
             configuration.connectionProxyDictionary = proxyDict
         }
         return URLSession(configuration: configuration)
+    }
+
+    private static func systemProxyFingerprint() -> String {
+        guard let dict = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else {
+            return ""
+        }
+        let keys = [
+            kCFNetworkProxiesHTTPEnable as String,
+            kCFNetworkProxiesHTTPProxy as String,
+            kCFNetworkProxiesHTTPPort as String,
+            kCFNetworkProxiesHTTPSEnable as String,
+            kCFNetworkProxiesHTTPSProxy as String,
+            kCFNetworkProxiesHTTPSPort as String,
+            kCFNetworkProxiesSOCKSEnable as String,
+            kCFNetworkProxiesSOCKSProxy as String,
+            kCFNetworkProxiesSOCKSPort as String,
+        ]
+        return keys.map { key -> String in
+            let val = dict[key].map { String(describing: $0) } ?? ""
+            return "\(key)=\(val)"
+        }.joined(separator: ";")
+    }
+
+    private func noteModeTransitionIfNeeded() {
+        if !hasInitializedMode {
+            hasInitializedMode = true
+            return
+        }
+        if isAppRunning?() == true {
+            needsRestart = true
+            launchState = directMode
+                ? "检测到已切到 VPN / TUN，点击上方按钮重启 Antigravity 生效"
+                : "检测到代理已变更，点击上方按钮带代理重启 Antigravity"
+        } else {
+            needsRestart = false
+            launchState = ""
+        }
     }
 
     /// 换端口 = 重建 session 并清空统计。不清统计会让旧端口的延迟样本混进新端口。
@@ -366,6 +407,7 @@ private final class MonitorModel: ObservableObject {
         exitIP = nil
         exitLocation = "等待出口信息"
         exitOrg = ""
+        noteModeTransitionIfNeeded()
     }
 
     func enableDirectMode(source: String) {
@@ -386,10 +428,11 @@ private final class MonitorModel: ObservableObject {
         exitIP = nil
         exitLocation = "等待出口信息"
         exitOrg = ""
+        noteModeTransitionIfNeeded()
     }
 
     /// 问 gproxy_port.sh 当前该用哪个端口；变了就换。失败保持原端口不动。
-    private func refreshPort() async {
+    private func refreshPort(forceFullScan: Bool = false) async {
         let resolution = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 continuation.resume(returning: runPortDetection(quick: true))
@@ -399,7 +442,7 @@ private final class MonitorModel: ObservableObject {
             updateProxy(url, source: resolution.sourceText)
             return
         }
-        guard Date().timeIntervalSince(lastFullScanAt) >= 10 else {
+        if !forceFullScan, Date().timeIntervalSince(lastFullScanAt) < 10 {
             return
         }
         lastFullScanAt = Date()
@@ -429,8 +472,9 @@ private final class MonitorModel: ObservableObject {
     func start() {
         guard loopTask == nil else { return }
         loopTask = Task { [weak self] in
+            self?.lastSystemProxyFingerprint = Self.systemProxyFingerprint()
             // 启动器塞进来的端口只是首屏占位，先问一次真实端口再开始跑。
-            await self?.refreshPort()
+            await self?.refreshPort(forceFullScan: true)
             await self?.runLoop()
         }
     }
@@ -497,9 +541,12 @@ private final class MonitorModel: ObservableObject {
     private func runLoop() async {
         while !Task.isCancelled {
             let cycleStart = Date.timeIntervalSinceReferenceDate
-            // 每 5 轮（默认 10 秒）问一次端口，代理客户端换端口后能自己跟上。
-            if total % 5 == 0 || !proxyAvailable || (!directMode && proxy.isEmpty) {
-                await refreshPort()
+            let currentFingerprint = Self.systemProxyFingerprint()
+            let systemProxyChanged = !lastSystemProxyFingerprint.isEmpty && currentFingerprint != lastSystemProxyFingerprint
+            lastSystemProxyFingerprint = currentFingerprint
+            // 系统代理一变即刻刷新；其余每 5 轮（默认 10 秒）复核一次。
+            if systemProxyChanged || total % 5 == 0 || !proxyAvailable || (!directMode && proxy.isEmpty) {
+                await refreshPort(forceFullScan: systemProxyChanged)
             }
             if proxyAvailable && (directMode || !proxy.isEmpty) {
                 let exitResult = await probeExit()
@@ -2472,6 +2519,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     init(proxy: String, interval: Double) {
         model = MonitorModel(proxy: proxy, interval: interval)
         traffic = TrafficModel()
+        super.init()
+        model.isAppRunning = { [weak traffic = self.traffic] in
+            traffic?.isRunning == true
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

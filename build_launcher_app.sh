@@ -45,6 +45,12 @@ codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || codesign --force --si
 print -r -- "GA Boot launcher built: $APP"
 
 if [[ "${1:-}" == "--install" ]]; then
+  if pgrep -f '[G]ProxyUI --monitor' >/dev/null 2>&1; then
+    pkill -TERM -f '[G]ProxyUI --monitor' 2>/dev/null || true
+    sleep 1
+    pkill -9 -f '[G]ProxyUI --monitor' 2>/dev/null || true
+    print -r -- "已结束旧版 GA Boot 监控进程"
+  fi
   # DEST 默认桌面；可用第二参数指定其他 .app 路径
   DEST="${2:-$HOME/Desktop/GA Boot.app}"
   BACKUP_DIR="$BASE/backups"
