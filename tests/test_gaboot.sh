@@ -182,6 +182,34 @@ else
   fail "install 模式自动结束旧版监控进程" "build_launcher_app.sh 缺少清理逻辑"
 fi
 
+# dry-run 必须只读：用假 launchctl 记录调用，非 dry-run 作为对照（直连不可达，不会真的启动 Antigravity）
+mkdir -p "$TMP_DIR/bin"
+cat << 'EOF' > "$TMP_DIR/bin/launchctl"
+#!/bin/zsh
+print -r -- "$*" >> "$LAUNCHCTL_MARK"
+EOF
+chmod +x "$TMP_DIR/bin/launchctl"
+
+export LAUNCHCTL_MARK="$TMP_DIR/launchctl.dry.mark"
+PATH="$TMP_DIR/bin:$PATH" GPROXY_DIRECT_VERIFY_URL="https://127.0.0.1:19999/" \
+  GPROXY_DIRECT_VERIFY_URL_2="https://127.0.0.1:19999/" \
+  zsh "$SCRIPTS/antigravity_proxy_on.sh" --direct --json --dry-run >/dev/null 2>&1
+if [[ ! -e "$LAUNCHCTL_MARK" ]]; then
+  pass "dry-run 不调用 launchctl（保持只读）"
+else
+  fail "dry-run 不调用 launchctl（保持只读）" "检测到 launchctl 调用"
+fi
+
+export LAUNCHCTL_MARK="$TMP_DIR/launchctl.real.mark"
+PATH="$TMP_DIR/bin:$PATH" GPROXY_DIRECT_VERIFY_URL="https://127.0.0.1:19999/" \
+  GPROXY_DIRECT_VERIFY_URL_2="https://127.0.0.1:19999/" \
+  zsh "$SCRIPTS/antigravity_proxy_on.sh" --direct --json >/dev/null 2>&1
+if [[ -e "$LAUNCHCTL_MARK" ]]; then
+  pass "非 dry-run 会执行遗留变量清理（对照组）"
+else
+  fail "非 dry-run 会执行遗留变量清理（对照组）" "未检测到 launchctl 调用"
+fi
+
 # ---------------------------------------------------------------------------
 # 6. GUI CLI 解码与离屏渲染
 # ---------------------------------------------------------------------------

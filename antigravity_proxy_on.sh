@@ -165,15 +165,17 @@ graceful_quit() {  # app_name
 
 log "========== Antigravity 代理启动（单应用作用域） =========="
 
-# 1. 迁移清理：清掉旧版 launchctl 方案可能遗留的全局代理变量
-for k in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY no_proxy; do
-  if [ -n "$(launchctl getenv "$k" 2>/dev/null)" ]; then
-    launchctl unsetenv "$k"
-    log "已清理历史遗留全局变量: $k"
-    LEGACY_CLEANED=1
-  fi
-done
-(( LEGACY_CLEANED == 1 )) && log ""
+# 1. 迁移清理：清掉旧版 launchctl 方案可能遗留的全局代理变量（dry-run 必须保持只读，跳过）
+if (( DRY_RUN == 0 )); then
+  for k in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY no_proxy; do
+    if [ -n "$(launchctl getenv "$k" 2>/dev/null)" ]; then
+      launchctl unsetenv "$k"
+      log "已清理历史遗留全局变量: $k"
+      LEGACY_CLEANED=1
+    fi
+  done
+  (( LEGACY_CLEANED == 1 )) && log ""
+fi
 
 # 2. 确定代理模式：直连（VPN/TUN）、手动指定或系统代理
 if (( DIRECT_MODE == 1 )); then

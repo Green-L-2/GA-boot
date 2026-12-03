@@ -1422,16 +1422,29 @@ private func scriptURL(named name: String) -> URL? {
         if parent.path == directory.path { break }
         directory = parent
     }
-    candidates.append(URL(fileURLWithPath: NSHomeDirectory())
+    // 用户目录是同用户其他进程可写的位置，只有「属于当前用户且不被 group/other 写入」才采信，
+    // 否则别的进程投放一个同名脚本就能借 GA Boot 执行。
+    let userScriptPath = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Application Support/GA Boot/scripts")
-        .appendingPathComponent(name))
+        .appendingPathComponent(name)
+        .standardizedFileURL.path
+    candidates.append(URL(fileURLWithPath: userScriptPath))
     for candidate in candidates {
         let path = candidate.standardizedFileURL.path
-        if FileManager.default.isExecutableFile(atPath: path) {
-            return URL(fileURLWithPath: path)
-        }
+        guard FileManager.default.isExecutableFile(atPath: path) else { continue }
+        if path == userScriptPath, !isSafeUserScript(path) { continue }
+        return URL(fileURLWithPath: path)
     }
     return nil
+}
+
+private func isSafeUserScript(_ path: String) -> Bool {
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+          let owner = (attrs[.ownerAccountID] as? NSNumber)?.uint32Value,
+          let mode = (attrs[.posixPermissions] as? NSNumber)?.uint16Value else {
+        return false
+    }
+    return owner == getuid() && (mode & 0o022) == 0
 }
 
 private func doctorScriptURL() -> URL? { scriptURL(named: "gproxy_doctor.sh") }
