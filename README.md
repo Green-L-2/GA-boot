@@ -4,6 +4,8 @@
 
 直接从 Dock 或启动台点开 Antigravity，进程是直连的 —— 在国内环境下通常表现为登录超时或一直转圈。想让 Antigravity 走代理，必须在这个进程启动的那一刻把 `HTTP_PROXY` / `HTTPS_PROXY` 注进它的环境变量。GA Boot 把这件事收敛成一次双击。
 
+![GA Boot 界面预览](docs/preview.png)
+
 ## 它做什么
 
 双击桌面上的「GA Boot」后：
