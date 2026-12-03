@@ -13,7 +13,7 @@
 #   ./gproxy_port.sh --human         人类可读一行
 #
 # 解析顺序（先命中先用）：
-#   manual > 系统代理 HTTP > 系统代理 SOCKS > 上次校验通过的缓存 > 并行扫描候选
+#   manual > 系统代理 HTTP/HTTPS/SOCKS > VPN/TUN 直连探测 > 上次校验通过的缓存 > 并行扫描候选
 # 「校验」= 拿该端口当代理访问 VERIFY_URL，curl rc=0 且 HTTP 码非 000。
 #
 # 退出码：0 找到可用端口；3 没找到；2 参数错误。
@@ -177,9 +177,37 @@ else
   if (( http_on == 1 )); then try_hint "$http_port" system_proxy "${http_host:-127.0.0.1}" || true; fi
   if [[ -z "$found_port" ]] && (( https_on == 1 )); then try_hint "$https_port" system_proxy_https "${https_host:-127.0.0.1}" || true; fi
   if [[ -z "$found_port" ]] && (( socks_on == 1 )); then try_hint "$socks_port" system_proxy "${socks_host:-127.0.0.1}" || true; fi
-  if [[ -z "$found_port" && -n "$cache_port" ]]; then try_hint "$cache_port" cache "${cache_host:-127.0.0.1}" || true; fi
 
+  # 系统代理未开启/未命中时，先检测是否已由纯 VPN / TUN 接管系统路由，避免被后台残留监听端口抢占
   if [[ -z "$found_port" ]]; then
+    verify_direct() {
+      local out1 rc1 code1 time1 out2 rc2 code2
+      out1=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' \
+             --connect-timeout 2 --max-time "$TIMEOUT" "$VERIFY_URL" 2>/dev/null)
+      rc1=$?
+      code1="${out1%% *}"
+      [[ "$rc1" -eq 0 && -n "$code1" && "$code1" != "000" ]] || return 1
+      out2=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' \
+             --connect-timeout 2 --max-time "$TIMEOUT" "$VERIFY_URL_2" 2>/dev/null)
+      rc2=$?
+      code2="${out2%% *}"
+      [[ "$rc2" -eq 0 && -n "$code2" && "$code2" != "000" ]] || return 1
+      time1=""; [[ "$out1" == *" "* ]] && time1="${out1#* }"
+      found_mode="direct"
+      found_source="direct"
+      found_verified=1
+      found_code="$code1"
+      found_time="$time1"
+      return 0
+    }
+    verify_direct || true
+  fi
+
+  if [[ -z "$found_port" && "$found_mode" != "direct" && -n "$cache_port" ]]; then
+    try_hint "$cache_port" cache "${cache_host:-127.0.0.1}" || true
+  fi
+
+  if [[ -z "$found_port" && "$found_mode" != "direct" ]]; then
     typeset -A seen; typeset -a cands
     add_cand() { [[ -n "$1" ]] || return 0; [[ -n "${seen[$1]:-}" ]] && return 0; seen[$1]=1; cands+=("$1") }
     add_cand "$http_port"; add_cand "$https_port"; add_cand "$socks_port"; add_cand "$cache_port"
@@ -236,31 +264,6 @@ else
       done
     fi
     rm -rf "$tmpd"
-  fi
-
-  # 最后一级兜底：系统代理/缓存/本地端口均未找到时，双域名直连探测是否已由 VPN / TUN 接管
-  if [[ -z "$found_port" ]]; then
-    verify_direct() {
-      local out1 rc1 code1 time1 out2 rc2 code2
-      out1=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' \
-             --connect-timeout 2 --max-time "$TIMEOUT" "$VERIFY_URL" 2>/dev/null)
-      rc1=$?
-      code1="${out1%% *}"
-      [[ "$rc1" -eq 0 && -n "$code1" && "$code1" != "000" ]] || return 1
-      out2=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' \
-             --connect-timeout 2 --max-time "$TIMEOUT" "$VERIFY_URL_2" 2>/dev/null)
-      rc2=$?
-      code2="${out2%% *}"
-      [[ "$rc2" -eq 0 && -n "$code2" && "$code2" != "000" ]] || return 1
-      time1=""; [[ "$out1" == *" "* ]] && time1="${out1#* }"
-      found_mode="direct"
-      found_source="direct"
-      found_verified=1
-      found_code="$code1"
-      found_time="$time1"
-      return 0
-    }
-    verify_direct || true
   fi
 fi
 
