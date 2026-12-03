@@ -395,7 +395,7 @@ private final class MonitorModel: ObservableObject {
                 continuation.resume(returning: runPortDetection(quick: true))
             }
         }
-        if let resolution, resolution.port != nil, let url = resolution.proxyURL {
+        if let resolution, resolution.port != nil, resolution.source != "cache", let url = resolution.proxyURL {
             updateProxy(url, source: resolution.sourceText)
             return
         }

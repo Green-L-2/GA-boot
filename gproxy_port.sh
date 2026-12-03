@@ -272,6 +272,8 @@ if [[ -n "$found_port" && "$found_verified" == "1" ]]; then
   # 带上时间戳与校验结果：没有这两项时缓存永不过期，代理关了半年也照样被当真。
   print -r -- "{\"port\":$found_port,\"scheme\":\"$(json_str "$found_scheme")\",\"host\":\"$(json_str "${found_host:-127.0.0.1}")\",\"source\":\"$(json_str "$found_source")\",\"verified\":1,\"saved_at\":$(date +%s)}" >| "$CACHE" 2>/dev/null || true
   chmod 600 "$CACHE" 2>/dev/null || true
+elif [[ "$found_mode" == "direct" ]]; then
+  rm -f "$CACHE" 2>/dev/null || true
 fi
 
 proxy_url=""

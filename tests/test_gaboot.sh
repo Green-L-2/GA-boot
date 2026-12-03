@@ -156,6 +156,26 @@ direct_out=$(GPROXY_DIRECT_VERIFY_URL="https://127.0.0.1:19999/" \
 direct_stage=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("stage"))' "$direct_out")
 assert_eq "antigravity_proxy_on.sh --direct 校验失败分支" "$direct_stage" "verify_failed"
 
+STATE_STALE="$TMP_DIR/state_stale"
+mkdir -p "$STATE_STALE"
+print -r -- "{\"port\":19997,\"scheme\":\"http\",\"host\":\"127.0.0.1\",\"source\":\"system_proxy\",\"verified\":1,\"saved_at\":$(date +%s)}" > "$STATE_STALE/last_port.json"
+chmod 600 "$STATE_STALE/last_port.json"
+stale_out=$(GPROXY_STATE_DIR="$STATE_STALE" \
+  GPROXY_SCUTIL_BIN="$TMP_DIR/scutil_empty.sh" \
+  GPROXY_PORT_CANDIDATES="19998" \
+  GPROXY_PORT_VERIFY_URL="https://127.0.0.1:19999/" \
+  GPROXY_PORT_VERIFY_URL_2="https://127.0.0.1:19999/" \
+  zsh "$SCRIPTS/gproxy_port.sh" --timeout 1)
+stale_rc=$?
+stale_mode=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(str(d.get("mode")) + "|" + str(d.get("verified")))' "$stale_out")
+assert_eq "陈旧缓存且直连不可达时完整探测不误报" "$stale_rc|$stale_mode" "3|none|False"
+
+if grep -q 'elif \[\[ "\$found_mode" == "direct" \]\]' "$SCRIPTS/gproxy_port.sh"; then
+  pass "direct 模式自动清理失效端口缓存"
+else
+  fail "direct 模式自动清理失效端口缓存" "未找到清理逻辑"
+fi
+
 # ---------------------------------------------------------------------------
 # 6. GUI CLI 解码与离屏渲染
 # ---------------------------------------------------------------------------
