@@ -186,14 +186,10 @@ if (( DIRECT_MODE == 1 )); then
 
   direct_u1="${GPROXY_DIRECT_VERIFY_URL:-https://oauth2.googleapis.com/}"
   direct_u2="${GPROXY_DIRECT_VERIFY_URL_2:-https://generativelanguage.googleapis.com/}"
-  c1=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 6 "$direct_u1" 2>/dev/null)
-  rc1=$?
-  c2=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 6 "$direct_u2" 2>/dev/null)
-  rc2=$?
-  if (( rc1 != 0 )) || [ -z "$c1" ] || [ "$c1" = "000" ] || (( rc2 != 0 )) || [ -z "$c2" ] || [ "$c2" = "000" ]; then
+  if ! gp_probe_direct "$direct_u1" "$direct_u2" 2 6; then
     fail "verify_failed" "直连 Google API 不可达，请确认 VPN / TUN 或代理客户端已开启"
   fi
-  log "直连验证：可用 (HTTP $c1 / $c2)"
+  log "直连验证：可用 (HTTP $GP_DIRECT_CODE / $GP_DIRECT_CODE2)"
 
   if (( DRY_RUN == 1 )); then
     log "预检模式：直连可用，不启动 Antigravity"

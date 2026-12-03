@@ -505,7 +505,7 @@ private final class MonitorModel: ObservableObject {
     private var exitHealthy: Bool { exitIP != nil }
 
     var statusTitle: String {
-        if !proxyAvailable && total == 0 { return "未检测到代理" }
+        if !proxyAvailable { return "未检测到代理" }
         if total == 0 { return "正在连接代理" }
         if googleHealthy && exitHealthy { return directMode ? "VPN / 路由连接正常" : "代理连接正常" }
         if googleHealthy { return "代理可用 · 出口信息异常" }
@@ -514,7 +514,7 @@ private final class MonitorModel: ObservableObject {
     }
 
     var statusDetail: String {
-        if !proxyAvailable && total == 0 { return "请先开启系统代理或本地代理客户端" }
+        if !proxyAvailable { return "请先开启系统代理或本地代理客户端" }
         if total == 0 { return "首次探测通常需要几秒" }
         if googleHealthy && !exitHealthy { return "Google API 可达，正在重试出口查询" }
         if googleHealthy { return directMode ? "Antigravity 可通过系统路由直连访问" : "Antigravity 代理链路工作正常" }
@@ -523,7 +523,7 @@ private final class MonitorModel: ObservableObject {
     }
 
     var statusColor: Color {
-        if !proxyAvailable && total == 0 { return .orange }
+        if !proxyAvailable { return .orange }
         if total == 0 { return .yellow }
         if googleHealthy && exitHealthy { return brandGreen }
         if googleHealthy || exitHealthy { return .orange }
@@ -531,7 +531,7 @@ private final class MonitorModel: ObservableObject {
     }
 
     var statusIcon: String {
-        if !proxyAvailable && total == 0 { return "exclamationmark.triangle.fill" }
+        if !proxyAvailable { return "exclamationmark.triangle.fill" }
         if total == 0 { return "hourglass" }
         if googleHealthy && exitHealthy { return "checkmark.circle.fill" }
         if googleHealthy || exitHealthy { return "exclamationmark.triangle.fill" }

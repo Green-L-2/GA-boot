@@ -97,6 +97,32 @@ gp_state_root_ready() {
 }
 
 # ---------------------------------------------------------------------------
+# 直连探测（纯 VPN / TUN 判定）
+# 不带代理对两个域名各 curl 一次，两者都 rc==0 且 HTTP 码非 000 才算「系统路由已通」。
+# 不加 -k：保留 TLS 证书校验，避免 Captive Portal 之类的劫持页造成假通。
+# 用法：gp_probe_direct <url1> <url2> [建连超时秒=2] [总超时秒=3]
+# 结果：返回 0/1；GP_DIRECT_CODE / GP_DIRECT_CODE2 为两次 HTTP 码，GP_DIRECT_TIME 为第一次耗时。
+# ---------------------------------------------------------------------------
+GP_DIRECT_CODE=""; GP_DIRECT_CODE2=""; GP_DIRECT_TIME=""
+
+gp_probe_direct() {
+  local u1="$1" u2="$2" ct="${3:-2}" mt="${4:-3}" out1 rc1 out2 rc2
+  GP_DIRECT_CODE=""; GP_DIRECT_CODE2=""; GP_DIRECT_TIME=""
+  out1=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' \
+         --connect-timeout "$ct" --max-time "$mt" "$u1" 2>/dev/null)
+  rc1=$?
+  GP_DIRECT_CODE="${out1%% *}"
+  [[ "$out1" == *" "* ]] && GP_DIRECT_TIME="${out1#* }"
+  [[ "$rc1" -eq 0 && -n "$GP_DIRECT_CODE" && "$GP_DIRECT_CODE" != "000" ]] || return 1
+  out2=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' \
+         --connect-timeout "$ct" --max-time "$mt" "$u2" 2>/dev/null)
+  rc2=$?
+  GP_DIRECT_CODE2="${out2%% *}"
+  [[ "$rc2" -eq 0 && -n "$GP_DIRECT_CODE2" && "$GP_DIRECT_CODE2" != "000" ]] || return 1
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # 系统代理
 # 现实问题：只开 SOCKS 的客户端（Clash/Surge 的纯 socks 模式）HTTPEnable=0，
 # 只看 HTTP 会把它判成「没开代理」。所以这里两组都读，任一组开着就算开。

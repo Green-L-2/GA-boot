@@ -180,27 +180,13 @@ else
 
   # 系统代理未开启/未命中时，先检测是否已由纯 VPN / TUN 接管系统路由，避免被后台残留监听端口抢占
   if [[ -z "$found_port" ]]; then
-    verify_direct() {
-      local out1 rc1 code1 time1 out2 rc2 code2
-      out1=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' \
-             --connect-timeout 2 --max-time "$TIMEOUT" "$VERIFY_URL" 2>/dev/null)
-      rc1=$?
-      code1="${out1%% *}"
-      [[ "$rc1" -eq 0 && -n "$code1" && "$code1" != "000" ]] || return 1
-      out2=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' \
-             --connect-timeout 2 --max-time "$TIMEOUT" "$VERIFY_URL_2" 2>/dev/null)
-      rc2=$?
-      code2="${out2%% *}"
-      [[ "$rc2" -eq 0 && -n "$code2" && "$code2" != "000" ]] || return 1
-      time1=""; [[ "$out1" == *" "* ]] && time1="${out1#* }"
+    if gp_probe_direct "$VERIFY_URL" "$VERIFY_URL_2" 2 "$TIMEOUT"; then
       found_mode="direct"
       found_source="direct"
       found_verified=1
-      found_code="$code1"
-      found_time="$time1"
-      return 0
-    }
-    verify_direct || true
+      found_code="$GP_DIRECT_CODE"
+      found_time="$GP_DIRECT_TIME"
+    fi
   fi
 
   if [[ -z "$found_port" && "$found_mode" != "direct" && -n "$cache_port" ]]; then
