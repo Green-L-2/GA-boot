@@ -211,7 +211,20 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 6. GUI CLI 解码与离屏渲染
+# 6. 全部脚本语法门禁（zsh -n）
+# ---------------------------------------------------------------------------
+syntax_bad=""
+for f in "$SCRIPTS"/*.sh "$APP/Contents/MacOS/gproxy-launcher" "$ROOT"/build_*.sh "$ROOT"/tests/test_gaboot.sh; do
+  zsh -n "$f" >/dev/null 2>&1 || syntax_bad="$syntax_bad ${f:t}"
+done
+if [[ -z "$syntax_bad" ]]; then
+  pass "全部脚本 zsh -n 语法检查通过"
+else
+  fail "全部脚本 zsh -n 语法检查通过" "语法错误：$syntax_bad"
+fi
+
+# ---------------------------------------------------------------------------
+# 7. GUI CLI 解码与离屏渲染
 # ---------------------------------------------------------------------------
 if "$UI_BIN" --diagnose --no-probe >/dev/null 2>&1; then
   pass "GProxyUI --diagnose --no-probe 解码通过"
