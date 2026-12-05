@@ -1956,7 +1956,7 @@ private struct RegionGuideView: View {
                     stepRow(index: "3", text: "看标题下方那行「国家/地区版本」，这就是该账号的关联地区。")
                 }
 
-                Text("中国大陆、中国香港、中国澳门都不在支持列表内（台湾在列）。地区不对可提交更正，官方未公示审核时长，通过后需退出 Antigravity 重新登录。")
+                Text("中国大陆不在支持列表内；中国香港、中国澳门、中国台湾均在支持列表内。地区不对可提交更正，官方未公示审核时长，通过后需退出 Antigravity 重新登录。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.white.opacity(0.48))
                     .fixedSize(horizontal: false, vertical: true)

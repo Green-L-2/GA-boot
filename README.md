@@ -100,7 +100,7 @@ cd ga-boot
 几个必须说清的地方：
 
 - **地区查不出来，只能你去核对**。Google 没有公开 API 能查账号关联地区，本脚本也不做推断。请在挂着代理的情况下用登录 Antigravity 的那个 Google 账号打开 <https://policies.google.com/terms>，看标题下方的「国家/地区版本」，然后在诊断面板里点「在支持地区」或「地区不对」。报告里记录的是**你自述的结论**（`user_attested_` 前缀），与自动测得的项分开标注。
-- **中国大陆、中国香港、中国澳门不在支持列表内**（台湾在列）。列表出处：<https://antigravity.google/docs/faq#what-is-google-antigravitys-geographical-availability>
+- **中国大陆不在支持列表内**；中国香港、中国澳门、中国台湾均在支持列表内。列表出处：<https://antigravity.google/docs/faq#what-is-google-antigravitys-geographical-availability>
 - 地区不对时提交更正：<https://policies.google.com/country-association-form>。审核时长 Google 未公示，社区经验值是数小时到一两天。
 - 以上面的条款页为准时，**已登录状态下显示的是账号关联地区，与代理出口 IP 无关**，挂着代理查结果一样准。
 
